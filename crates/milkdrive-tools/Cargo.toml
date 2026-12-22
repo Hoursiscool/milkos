@@ -1,0 +1,13 @@
+[package]
+name = "milkdrive-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "milkdrive"
+path = "src/main.rs"
+
+[dependencies]
+milkdrive = { path = "../milkdrive" }
+milkfs = { path = "../milkfs" }

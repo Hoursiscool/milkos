@@ -1,0 +1,12 @@
+[package]
+name = "milkfs-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "milkfs"
+path = "src/main.rs"
+
+[dependencies]
+milkfs = { path = "../milkfs" }
