@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/milkos-sys",
+  "crates/milkfs",
+  "crates/milkdrive",
+  "crates/milktorrent",
+  "crates/milkos-init",
+  "crates/milk-shell",
+  "crates/milkfs-tools",
+  "crates/milkdrive-tools",
+  "crates/milktorrent-cli",
+  "crates/milkdesk",
+  "crates/winprobe",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+opt-level = "s"
+lto = false
+codegen-units = 1
+strip = true
+panic = "abort"
