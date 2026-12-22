@@ -76,11 +76,13 @@ fn load_modules() -> u32 {
 }
 
 fn main() {
+    log(&format!("MILKOS beta {} | Linux kernel + Rust userland", VERSION));
+    mount_all();
+    // /proc must be mounted before /proc/cmdline can be read.
     let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let mode = arg_value(&cmdline, "milkos.mode").unwrap_or_else(|| "desktop".into());
     let disk = arg_value(&cmdline, "milkos.disk").unwrap_or_else(|| "/dev/vda".into());
-    log(&format!("MILKOS beta {} | Linux kernel + Rust userland", VERSION));
-    mount_all();
+    log(&format!("[init] cmdline: {}", cmdline.trim()));
     let loaded = load_modules();
     log(&format!("[init] kernel modules loaded: {}", loaded));
     match mode.as_str() {
@@ -175,7 +177,6 @@ fn storage_test(disk: &str) -> Result<String, String> {
         log(&format!("[test] MILKFS-WRITE-OK files={} free_blocks={}", rep2.files, rep2.free_blocks));
     }
     {
-        use std::io::Write;
         let mut f = fs::OpenOptions::new().write(true).open(disk).map_err(|e| format!("open {} for write: {}", disk, e))?;
         f.write_all(&img).map_err(|e| format!("write back {}: {}", disk, e))?;
         let _ = f.flush();
