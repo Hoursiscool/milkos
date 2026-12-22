@@ -14,10 +14,6 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: milkos-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   rust-tests:
     name: Rust tests and static musl userland
@@ -107,9 +103,7 @@ jobs:
           mkdir -p out/drives out/logs out/screenshots
           scripts/build-image.sh stage out
       - name: Build MILKDRIVE test disk
-        run: |
-          set -euo pipefail
-          ./stage/bin/mktestdisk out/drives/testdisk.milkdrive
+        run: ./stage/bin/mktestdisk out/drives/testdisk.milkdrive
       - name: QEMU boot self-test (test mode)
         run: |
           set -euo pipefail
@@ -131,18 +125,14 @@ jobs:
           echo "TEST-MODE-PASS"
       - name: QEMU shell mode serial test
         run: |
-          set -euo pipefail
           cp out/drives/testdisk.milkdrive out/drives/shell-testdisk.milkdrive
           python3 scripts/qemu_shell_test.py out/vmlinuz-virt out/initramfs.cpio.gz out/drives/shell-testdisk.milkdrive out/logs/shell-serial.log
       - name: QEMU desktop mode test with screenshots
         run: |
-          set -euo pipefail
           cp out/drives/testdisk.milkdrive out/drives/desktop-testdisk.milkdrive
           python3 scripts/qemu_desktop_test.py out/vmlinuz-virt out/initramfs.cpio.gz out/drives/desktop-testdisk.milkdrive out/screenshots
       - name: ISO BIOS and UEFI boot smoke test
-        run: |
-          set -euo pipefail
-          scripts/iso_qemu_test.sh out
+        run: scripts/iso_qemu_test.sh out
       - name: Save VM diagnostics
         if: always()
         run: |
@@ -190,7 +180,6 @@ jobs:
           cargo build --release -p winprobe
           ./target/release/winprobe.exe | tee winprobe-windows.log
           grep -q "WINPROBE-PASS" winprobe-windows.log
-          cp winprobe-windows.log winprobe.exe
           mkdir -p win-out
           cp target/release/winprobe.exe win-out/winprobe.exe
           cp winprobe-windows.log win-out/
@@ -202,16 +191,19 @@ jobs:
   wine-compat:
     name: Windows EXE compatibility check under Wine
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust mingw target and Wine
+        timeout-minutes: 12
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
           rustup target add x86_64-pc-windows-gnu
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 wine64
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64 wine64
       - name: Build winprobe.exe (PE) and run it under Wine
+        timeout-minutes: 8
         run: |
           set -euo pipefail
           cargo build --release -p winprobe --target x86_64-pc-windows-gnu
@@ -221,9 +213,9 @@ jobs:
           export WINEDLLOVERRIDES="mscoree=d;mshtml=d"
           WINEBIN=$(command -v wine64 || command -v wine || echo /usr/lib/wine/wine64)
           echo "using wine binary: $WINEBIN"
-          "$WINEBIN" wineboot --init >/dev/null 2>&1 || true
+          timeout 180 "$WINEBIN" wineboot --init >/dev/null 2>&1 || true
           sleep 3
-          "$WINEBIN" target/x86_64-pc-windows-gnu/release/winprobe.exe | tee wine-run.log
+          timeout 120 "$WINEBIN" target/x86_64-pc-windows-gnu/release/winprobe.exe | tee wine-run.log
           grep -q "WINPROBE-PASS" wine-run.log
           echo "WINE-COMPAT-PASS"
       - uses: actions/upload-artifact@v4
