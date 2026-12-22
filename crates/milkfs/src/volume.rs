@@ -6,7 +6,8 @@ fn bitmap_get(image: &[u8], l: &Layout, block: u32) -> bool {
     image[off] & (1u8 << (block % 8)) != 0
 }
 fn bitmap_set(image: &mut [u8], l: &Layout, block: u32, used: bool) {
-    let off = l.bitmap_start as usize * BLOCK_SIZE + (block as usize) / 8;
+    let off =
+        l.bitmap_start as usize * BLOCK_SIZE + (block as usize) / 8;
     if used { image[off] |= 1u8 << (block % 8); } else { image[off] &= !(1u8 << (block % 8)); }
 }
 
@@ -48,7 +49,6 @@ impl<'a> Volume<'a> {
     }
 
     pub fn superblock(&self) -> &Superblock { &self.sb }
-
     fn layout(&self) -> Layout { layout(self.sb.total_blocks, self.sb.inode_count).expect("validated superblock") }
     fn sync_sb(&mut self) { self.sb.encode(&mut *self.image); }
 
@@ -96,7 +96,7 @@ impl<'a> Volume<'a> {
             let child = le32(chunk, 0);
             if child == 0 { continue; }
             let nlen = chunk[4] as usize;
-            if nlen == 0 || nlen > DIR_NAME_MAX + 1 || nlen > DIR_NAME_MAX { return fail("invalid directory entry name length"); }
+            if nlen == 0 || nlen > DIR_NAME_MAX { return fail("invalid directory entry name length"); }
             let kind = chunk[5] as u16;
             let name = std::str::from_utf8(&chunk[6..6 + nlen])
                 .map_err(|_| FsError("directory name is not valid UTF-8".into()))?
@@ -399,12 +399,14 @@ impl<'a> Volume<'a> {
         let mut mismatch = 0u32;
         for b in 0..sb.total_blocks as u32 {
             let expect = b < l.data_start || used.contains(&b);
-            if bitmap_get(image, l, b) != expect { mismatch += 1; }
+            if bitmap_get(image, &l, b) != expect { mismatch += 1; }
         }
         if mismatch > 0 { errors.push(format!("block bitmap differs from the inode table in {} block(s)", mismatch)); }
         let used_total = l.data_start as u64 + used.len() as u64;
         let expected_free = sb.total_blocks.saturating_sub(used_total) as u32;
-        if sb.free_blocks != expected_free { errors.push(format!("superblock free_blocks={} but computed {}", sb.free_blocks, expected_free)); }
+        if sb.free_blocks != expected_free {
+            errors.push(format!("superblock free_blocks={} but computed {}", sb.free_blocks, expected_free));
+        }
         let expected_free_inodes = sb.inode_count - 1 - used_inodes;
         if sb.free_inodes != expected_free_inodes { errors.push(format!("superblock free_inodes={} but computed {}", sb.free_inodes, expected_free_inodes)); }
         for ino in 1..sb.inode_count {
