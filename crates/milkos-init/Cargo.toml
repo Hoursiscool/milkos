@@ -1,0 +1,15 @@
+[package]
+name = "milkos-init"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "init"
+path = "src/main.rs"
+
+[dependencies]
+milkos-sys = { path = "../milkos-sys" }
+milkfs = { path = "../milkfs" }
+milkdrive = { path = "../milkdrive" }
+milktorrent = { path = "../milktorrent" }
