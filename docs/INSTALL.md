@@ -10,7 +10,7 @@ Open the [Releases page](https://github.com/Hoursiscool/milkos/releases) and dow
 |---|---|
 | `milkos-beta.iso` | Bootable hybrid ISO (BIOS and UEFI) |
 | `vmlinuz-virt`, `initramfs.cpio.gz` | Direct QEMU kernel boot |
-| `milkos-userland-musl.tar.gz` | Static Rust binaries (`init`, `milkdesk`, `milk-shell`, `milkfs`, `milkdrive`, `milktorrent`, `mktestdisk`) |
+| `milkos-userland-musl.tar.gz` | Static Rust binaries: `init` at the tar root, and `milkdesk`, `milk-shell`, `milkfs`, `milkdrive`, `milktorrent`, `mktestdisk` under `bin/` |
 | `milkos-vm-logs.tar.gz` | Serial logs from the cloud QEMU tests |
 | `milkos-screenshots.tar.gz` | PNG screenshots from the cloud desktop test |
 | `winprobe.exe`, `wine-run.log` | Windows probe and its Wine output |
@@ -29,7 +29,7 @@ For the graphical desktop, attach a framebuffer device:
 qemu-system-x86_64 -m 1024 -cdrom milkos-beta.iso -vga none -device bochs-display
 ```
 
-On Linux you can add `-accel kvm` for speed. On Windows, QEMU uses WHPX or TCG automatically.
+On Linux you can add `-accel kvm` for speed. On Windows, add `-accel whpx` if the Windows Hypervisor Platform is enabled; otherwise QEMU uses TCG, which is slower.
 
 The GRUB menu has these entries:
 
@@ -54,7 +54,8 @@ Modes: `milkos.mode=desktop` (default), `shell`, `test`. Disk device: `milkos.di
 
 ```
 tar -xzf milkos-userland-musl.tar.gz
-./mktestdisk testdisk.milkdrive
+chmod +x init bin/*
+./bin/mktestdisk testdisk.milkdrive
 qemu-system-x86_64 -accel tcg -m 512M -display none -no-reboot \
   -kernel vmlinuz-virt -initrd initramfs.cpio.gz \
   -append "console=ttyS0 rdinit=/init milkos.mode=test milkos.disk=/dev/vda loglevel=4" \
@@ -65,8 +66,8 @@ qemu-system-x86_64 -accel tcg -m 512M -display none -no-reboot \
 The log must end with `MILKOS-TEST-PASS`. Then check the write from the host:
 
 ```
-./milkdrive fsck testdisk.milkdrive
-./milkdrive cat testdisk.milkdrive /hello-from-boot.txt
+./bin/milkdrive fsck testdisk.milkdrive
+./bin/milkdrive cat testdisk.milkdrive /hello-from-boot.txt
 ```
 
 ## 5. Dual-boot with Windows (beta item - not available yet)

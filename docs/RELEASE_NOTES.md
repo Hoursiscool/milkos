@@ -7,7 +7,7 @@ This is a **beta**: it boots in virtual machines from the included ISO or kernel
 
 - `milkos-beta.iso` - bootable hybrid ISO (BIOS and UEFI via GRUB) with the MILKOS desktop, text shell and self-test entries.
 - `vmlinuz-virt` + `initramfs.cpio.gz` - Alpine Linux kernel plus the MILKOS Rust initramfs (use with QEMU `-kernel`/`-initrd`).
-- `milkos-userland-musl.tar.gz` - statically linked Rust binaries: `init`, `milkdesk`, `milk-shell`, `milkfs`, `milkdrive`, `milktorrent`, `mktestdisk`.
+- `milkos-userland-musl.tar.gz` - statically linked Rust binaries: `init` at the tar root and `milkdesk`, `milk-shell`, `milkfs`, `milkdrive`, `milktorrent`, `mktestdisk` under `bin/`.
 - `milkos-vm-logs.tar.gz` - serial logs from the cloud QEMU tests in this CI run.
 - `milkos-screenshots.tar.gz` - PNG screenshots captured from the QEMU desktop test.
 - `winprobe.exe` - Windows PE probe built from the same workspace and run natively on Windows and under Wine in CI.
@@ -24,7 +24,7 @@ All jobs passed in GitHub Actions run `51128056475` (commit `423887c`):
 - ISO boot tests: `ISO-bios-TEST-PASS` and `ISO-uefi-TEST-PASS`.
 - Windows probe: `WINPROBE-PASS` on a native Windows runner and under Wine on Linux.
 
-See `docs/STATUS.md` for details and `docs/INSTALL.md` for VM-only instructions.
+See `docs/STATUS.md` for details and `docs/INSTALL.md` for VM-only instructions. Tarball layout: `init` at the tar root and the other binaries under `bin/`.
 
 ## Not included in this beta
 

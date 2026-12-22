@@ -8,7 +8,7 @@ Everything is built and tested in the cloud with GitHub Actions. Nothing is inst
 
 ## Verified in cloud CI
 
-All items below passed in GitHub Actions run `51128056475` (commit `423887c`) on GitHub-hosted runners. No local computer was used for builds or tests.
+All items below passed in GitHub Actions run `51128056475` (commit `423887c`) on GitHub-hosted runners.
 
 | Area | Result | Evidence |
 |---|---|---|
@@ -88,4 +88,4 @@ Freebuff does not provide a cloud VM or cloud computer, and its website hosting 
 - [docs/STORAGE_LAYOUT.md](docs/STORAGE_LAYOUT.md) - where cloud builds and data live
 - [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md)
 
-No license file is included yet.
+License: MIT (see [LICENSE](LICENSE)).
