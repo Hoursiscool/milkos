@@ -11,6 +11,10 @@ WORK="$PWD/build-work"
 ROOT="$WORK/root"
 KROOT="$WORK/kroot"
 mkdir -p "$OUT/userland" "$WORK" "$ROOT" "$KROOT"
+LOG="$WORK/build-image.log"
+: > "$LOG"
+exec > >(tee -a "$LOG") 2>&1
+trap 'rc=$?; echo "::error::build-image.sh failed at line $LINENO (rc=$rc)"; tail -n 8 "$LOG" 2>/dev/null | while IFS= read -r l; do echo "::error::${l}"; done; exit $rc' ERR
 
 for f in init bin/milkdesk bin/milk-shell bin/milkfs bin/milkdrive bin/milktorrent; do
   if [ ! -f "$STAGE/$f" ]; then echo "missing $STAGE/$f"; exit 1; fi
@@ -19,17 +23,26 @@ done
 echo "== Fetch Alpine APKINDEX =="
 curl -fsSL "$ALPINE_MAIN/x86_64/APKINDEX.tar.gz" -o "$WORK/APKINDEX.tar.gz"
 tar -xzf "$WORK/APKINDEX.tar.gz" -C "$WORK" APKINDEX
-PKG=$(awk 'BEGIN{RS="";FS="\n"} { p=""; f=""; for(i=1;i<=NF;i++){ if($i ~ /^P:/) p=substr($i,3); if($i ~ /^F:/) f=substr($i,3); } if(p=="linux-virt" && f!=""){print f; found=1; exit} if(p ~ /^linux-virt-6/ && f!=""){fb=f} } END{ if(!found && fb!="") print fb }' "$WORK/APKINDEX")
+PKG=$(awk 'BEGIN{RS="";FS="\n"} { p=""; v=""; f=""; for(i=1;i<=NF;i++){ if($i ~ /^P:/) p=substr($i,3); if($i ~ /^V:/) v=substr($i,3); if($i ~ /^F:/) f=substr($i,3); } if(p=="linux-virt" && v!=""){ if(f=="") f=p "-" v ".apk"; print f; found=1; exit } }' "$WORK/APKINDEX")
 if [ -z "$PKG" ]; then echo "linux-virt package not found in APKINDEX"; exit 1; fi
 echo "Alpine kernel package: $PKG"
 curl -fsSL "$ALPINE_MAIN/x86_64/$PKG" -o "$WORK/$PKG"
+ls -l "$WORK/$PKG"
 tar -xzf "$WORK/$PKG" -C "$KROOT"
-KVER=$(find "$KROOT/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | head -1)
-if [ -z "$KVER" ]; then echo "no kernel version directory found"; exit 1; fi
+echo "Extracted kernel apk top-level:"
+ls -la "$KROOT" | head -20
+if [ -d "$KROOT/boot" ]; then ls -l "$KROOT/boot"; fi
+KVER=""
+for d in "$KROOT"/lib/modules/*/; do
+  if [ -d "$d" ]; then KVER=$(basename "$d"); break; fi
+done
+if [ -z "$KVER" ]; then echo "no kernel version directory found under $KROOT/lib/modules"; exit 1; fi
 echo "Kernel version: $KVER"
-ls -l "$KROOT/boot/"
+if [ ! -f "$KROOT/boot/vmlinuz-virt" ]; then echo "missing $KROOT/boot/vmlinuz-virt"; exit 1; fi
 cp "$KROOT/boot/vmlinuz-virt" "$OUT/vmlinuz-virt"
 
+echo "== Kernel module files (first 15) =="
+find "$KROOT/lib/modules/$KVER" -name '*.ko*' | head -15
 DEPFILE="$KROOT/lib/modules/$KVER/modules.dep"
 if [ ! -f "$DEPFILE" ]; then
   echo "== Generate modules.dep with depmod =="
@@ -37,12 +50,12 @@ if [ ! -f "$DEPFILE" ]; then
 fi
 if [ ! -f "$DEPFILE" ]; then echo "modules.dep not available for $KVER"; exit 1; fi
 
-SEEN=""
+SEEN=" "
 ORDER=()
 resolve() {
   local name="$1"
-  case " $SEEN " in *" $name "*) return 0;; esac
-  SEEN="$SEEN $name"
+  case "$SEEN" in *" $name "*) return 0;; esac
+  SEEN="$SEEN$name "
   local line
   line=$(grep -E "(^|/)${name}\\.ko(\\.gz)?:" "$DEPFILE" | head -1 || true)
   if [ -z "$line" ]; then echo "  (module $name not found in $KVER)"; return 0; fi
@@ -72,6 +85,7 @@ for path in "${ORDER[@]}"; do
   echo "/lib/modules/$KVER/$rel" >> "$ROOT/etc/milkos/modules.load"
 done
 
+echo "== Install Rust userland into initramfs =="
 cp "$STAGE/init" "$ROOT/init"
 chmod +x "$ROOT/init"
 for b in milkdesk milk-shell milkfs milkdrive milktorrent; do
@@ -79,8 +93,8 @@ for b in milkdesk milk-shell milkfs milkdrive milktorrent; do
   chmod +x "$ROOT/bin/$b"
 done
 for b in init milkdesk milk-shell milkfs milkdrive milktorrent mktestdisk; do
-  [ -f "$STAGE/$b" ] && cp "$STAGE/$b" "$OUT/userland/$b"
-  [ -f "$STAGE/bin/$b" ] && cp "$STAGE/bin/$b" "$OUT/userland/$b"
+  if [ -f "$STAGE/$b" ]; then cp "$STAGE/$b" "$OUT/userland/$b"; fi
+  if [ -f "$STAGE/bin/$b" ]; then cp "$STAGE/bin/$b" "$OUT/userland/$b"; fi
 done
 
 cat > "$ROOT/etc/motd" <<'EOF'
@@ -123,6 +137,7 @@ menuentry "Restart" {
     reboot
 }
 EOF
+  echo "== Build GRUB ISO =="
   grub-mkrescue -o "$OUT/milkos-beta.iso" "$ISO" --volid MILKOS_BETA > "$OUT/grub-mkrescue.log" 2>&1 || { cat "$OUT/grub-mkrescue.log"; exit 1; }
   ls -l "$OUT/milkos-beta.iso"
 else
