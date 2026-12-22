@@ -16,9 +16,11 @@ fn format_mount_and_file_operations() {
         let mut vol = Volume::format(&mut img, "MILK", 64).unwrap();
         let root = vol.superblock().root_inode;
         let etc = vol.mkdir_at(root, "etc").unwrap();
+        assert_eq!(etc, 2);
         vol.create_file_at(etc, "motd", b"Welcome to MILKOS\n").unwrap();
         assert_eq!(vol.read_path("/etc/motd").unwrap(), b"Welcome to MILKOS\n");
-        assert_eq!(vol.lookup("/etc/motd").unwrap(), 2);
+        // root inode is 1, /etc is 2, so the first file created in /etc is inode 3
+        assert_eq!(vol.lookup("/etc/motd").unwrap(), 3);
         vol.write_path("/hello.txt", b"hello world").unwrap();
         vol.write_path("/hello.txt", b"updated").unwrap();
         assert_eq!(vol.read_path("/hello.txt").unwrap(), b"updated");
@@ -53,7 +55,6 @@ fn large_file_spans_blocks_and_is_removed_cleanly() {
     vol.remove_at(root, "data.bin").unwrap();
     let rep = vol.fsck();
     assert!(rep.ok, "fsck errors: {:?}", rep.errors);
-    assert_eq!(rep.free_blocks as u64 + 9 * 0, rep.free_blocks as u64);
     assert_eq!(vol.superblock().free_blocks as u64 + rep.used_blocks as u64, 512);
 }
 
