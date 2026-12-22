@@ -1,0 +1,12 @@
+[package]
+name = "milktorrent-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "milktorrent"
+path = "src/main.rs"
+
+[dependencies]
+milktorrent = { path = "../milktorrent" }
