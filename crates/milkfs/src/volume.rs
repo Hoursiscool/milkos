@@ -6,8 +6,7 @@ fn bitmap_get(image: &[u8], l: &Layout, block: u32) -> bool {
     image[off] & (1u8 << (block % 8)) != 0
 }
 fn bitmap_set(image: &mut [u8], l: &Layout, block: u32, used: bool) {
-    let off =
-        l.bitmap_start as usize * BLOCK_SIZE + (block as usize) / 8;
+    let off = l.bitmap_start as usize * BLOCK_SIZE + (block as usize) / 8;
     if used { image[off] |= 1u8 << (block % 8); } else { image[off] &= !(1u8 << (block % 8)); }
 }
 
@@ -407,7 +406,7 @@ impl<'a> Volume<'a> {
         if sb.free_blocks != expected_free {
             errors.push(format!("superblock free_blocks={} but computed {}", sb.free_blocks, expected_free));
         }
-        let expected_free_inodes = sb.inode_count - 1 - used_inodes;
+        let expected_free_inodes = sb.inode_count - used_inodes;
         if sb.free_inodes != expected_free_inodes { errors.push(format!("superblock free_inodes={} but computed {}", sb.free_inodes, expected_free_inodes)); }
         for ino in 1..sb.inode_count {
             if raw_inode_mode(image, sb, ino) != MODE_DIR { continue; }
