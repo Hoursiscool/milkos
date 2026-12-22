@@ -1,0 +1,15 @@
+[package]
+name = "milk-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "milk-shell"
+path = "src/main.rs"
+
+[dependencies]
+milkos-sys = { path = "../milkos-sys" }
+milkfs = { path = "../milkfs" }
+milkdrive = { path = "../milkdrive" }
+milktorrent = { path = "../milktorrent" }
