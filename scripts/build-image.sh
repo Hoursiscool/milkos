@@ -30,7 +30,7 @@ curl -fsSL "$ALPINE_MAIN/x86_64/$PKG" -o "$WORK/$PKG"
 ls -l "$WORK/$PKG"
 tar -xzf "$WORK/$PKG" -C "$KROOT"
 echo "Extracted kernel apk top-level:"
-ls -la "$KROOT" | head -20
+ls -la "$KROOT" | sed -n '1,20p'
 if [ -d "$KROOT/boot" ]; then ls -l "$KROOT/boot"; fi
 KVER=""
 for d in "$KROOT"/lib/modules/*/; do
@@ -42,7 +42,7 @@ if [ ! -f "$KROOT/boot/vmlinuz-virt" ]; then echo "missing $KROOT/boot/vmlinuz-v
 cp "$KROOT/boot/vmlinuz-virt" "$OUT/vmlinuz-virt"
 
 echo "== Kernel module files (first 15) =="
-find "$KROOT/lib/modules/$KVER" -name '*.ko*' | head -15
+find "$KROOT/lib/modules/$KVER" -name '*.ko*' | sed -n '1,15p'
 DEPFILE="$KROOT/lib/modules/$KVER/modules.dep"
 if [ ! -f "$DEPFILE" ]; then
   echo "== Generate modules.dep with depmod =="
