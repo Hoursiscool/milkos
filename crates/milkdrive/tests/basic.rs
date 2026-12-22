@@ -29,8 +29,9 @@ fn create_info_fsck_resize_snapshot() {
         let rep = vol.fsck();
         assert!(rep.ok, "{:?}", rep.errors);
     }
+    // The MilkFS superblock is the second block of the payload (block 0 is reserved).
     let mut bad = dup.clone();
-    bad[HEADER_SIZE] ^= 0xff;
+    bad[HEADER_SIZE + 4096] ^= 0xff;
     assert!(check(&bad).is_err());
     let mut bad2 = dup.clone();
     bad2[0] ^= 0xff;
