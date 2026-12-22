@@ -16,20 +16,22 @@ boot_test() {
   local pid=$!
   local ok=0
   for _ in $(seq 1 150); do
-    if grep -q "MILKOS shell 0.1.0" "$log" 2>/dev/null; then ok=1; break; fi
+    # The default GRUB entry starts the desktop (MILKDESK-START) when a framebuffer
+    # exists, or falls back to the text shell (MILKOS shell 0.1.0).
+    if grep -qE "MILKOS shell 0.1.0|MILKDESK-START" "$log" 2>/dev/null; then ok=1; break; fi
     if ! kill -0 "$pid" 2>/dev/null; then break; fi
     sleep 1
   done
   kill "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
   if [ "$ok" != "1" ]; then
-    echo "ISO-${name}-TEST-FAIL: GRUB/kernel/init did not reach the MILKOS shell"
+    echo "ISO-${name}-TEST-FAIL: GRUB/kernel/init did not reach the MILKOS userland"
     tail -80 "$log" 2>/dev/null || true
     return 1
   fi
   if grep -q "Kernel panic" "$log"; then echo "ISO-${name}-TEST-FAIL: kernel panic"; return 1; fi
   if ! grep -q "\[init\]" "$log"; then echo "ISO-${name}-TEST-FAIL: no init log"; return 1; fi
-  echo "ISO-${name}-TEST-PASS (GRUB -> kernel -> init -> shell)"
+  echo "ISO-${name}-TEST-PASS (GRUB -> kernel -> init -> userland)"
 }
 
 boot_test bios
