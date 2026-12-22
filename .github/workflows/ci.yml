@@ -1,0 +1,274 @@
+name: MILKOS Cloud CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional release tag, for example v0.1.0-beta"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: milkos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  rust-tests:
+    name: Rust tests and static musl userland
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust with musl target
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-unknown-linux-musl
+          rustc --version
+          cargo --version
+      - name: Cargo tests (host)
+        run: cargo test --workspace
+      - name: Cargo release build (static musl)
+        run: cargo build --release --workspace --target x86_64-unknown-linux-musl
+      - name: Stage userland and static binaries
+        run: |
+          set -euo pipefail
+          mkdir -p stage/bin
+          for b in milkdesk milk-shell milkfs milkdrive milktorrent mktestdisk; do
+            cp "target/x86_64-unknown-linux-musl/release/$b" "stage/bin/$b"
+          done
+          cp target/x86_64-unknown-linux-musl/release/init stage/init
+          file stage/init stage/bin/milkdesk stage/bin/milkdrive
+          if ldd stage/init 2>&1 | grep -q "=>"; then echo "init is dynamically linked"; exit 1; fi
+          ls -l stage stage/bin
+      - name: Host smoke test of storage and torrent CLIs
+        run: |
+          set -euo pipefail
+          chmod +x stage/init stage/bin/*
+          mkdir -p smoke
+          ./stage/bin/mktestdisk smoke/disk.milkdrive
+          ./stage/bin/milkdrive info smoke/disk.milkdrive
+          ./stage/bin/milkdrive verify smoke/disk.milkdrive
+          ./stage/bin/milkdrive ls smoke/disk.milkdrive /
+          ./stage/bin/milkdrive cat smoke/disk.milkdrive /docs/readme.txt
+          ./stage/bin/milkdrive dup smoke/disk.milkdrive smoke/dup.milkdrive
+          ./stage/bin/milkdrive snapshot smoke/disk.milkdrive smoke/snap.milkdrive
+          ./stage/bin/milkdrive resize smoke/dup.milkdrive 12
+          ./stage/bin/milkdrive fsck smoke/dup.milkdrive
+          echo "host note from CI" > smoke/note.txt
+          ./stage/bin/milkdrive put smoke/disk.milkdrive smoke/note.txt /host-note.txt
+          ./stage/bin/milkdrive cat smoke/disk.milkdrive /host-note.txt
+          ./stage/bin/milkfs mkvol smoke/fs.img 8 HOSTTEST
+          echo "milkfs host file" > smoke/fsnote.txt
+          ./stage/bin/milkfs mkdir smoke/fs.img /texts
+          ./stage/bin/milkfs put smoke/fs.img smoke/fsnote.txt /texts/note.txt
+          ./stage/bin/milkfs get smoke/fs.img /texts/note.txt smoke/fsnote-out.txt
+          diff smoke/fsnote.txt smoke/fsnote-out.txt
+          ./stage/bin/milkfs fsck smoke/fs.img
+          ./stage/bin/milkfs info smoke/fs.img
+          ./stage/bin/milktorrent create smoke/note.txt http://127.0.0.1:6969/announce smoke/note.torrent 2048
+          ./stage/bin/milktorrent info smoke/note.torrent
+          ./stage/bin/milktorrent verify smoke/note.torrent smoke/note.txt
+          MAGNET=$(./stage/bin/milktorrent magnet smoke/note.torrent)
+          ./stage/bin/milktorrent parse-magnet "$MAGNET"
+          echo "HOST-SMOKE-PASS"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: milkos-userland
+          path: stage/
+
+  image-and-vm:
+    name: Image build and QEMU VM tests
+    needs: rust-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download userland artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: milkos-userland
+          path: stage
+      - name: Install VM and ISO tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 cpio gzip kmod grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools ovmf dosfstools ca-certificates curl
+          qemu-system-x86_64 --version
+          grub-mkrescue --version
+      - name: Build kernel, initramfs and ISO
+        run: |
+          set -euo pipefail
+          chmod +x stage/init stage/bin/* scripts/*.sh scripts/*.py
+          mkdir -p out/drives out/logs out/screenshots
+          scripts/build-image.sh stage out
+      - name: Build MILKDRIVE test disk
+        run: |
+          set -euo pipefail
+          ./stage/bin/mktestdisk out/drives/testdisk.milkdrive
+      - name: QEMU boot self-test (test mode)
+        run: |
+          set -euo pipefail
+          timeout 200 qemu-system-x86_64 -accel tcg -m 512M -display none -no-reboot \
+            -kernel out/vmlinuz-virt -initrd out/initramfs.cpio.gz \
+            -append "console=ttyS0 rdinit=/init milkos.mode=test milkos.disk=/dev/vda loglevel=4" \
+            -drive file=out/drives/testdisk.milkdrive,format=raw,if=virtio \
+            -serial file:out/logs/test-serial.log || true
+          echo "----- test mode serial log -----"
+          cat out/logs/test-serial.log
+          grep -q "MILKOS-TEST-PASS" out/logs/test-serial.log
+          for m in MILKDRIVE-OK MILKFS-OK MILKFS-READ-OK MILKFS-WRITE-OK TORRENT-OK PROC-OK; do
+            grep -q "$m" out/logs/test-serial.log
+          done
+          echo "----- host read-back after guest write -----"
+          ./stage/bin/milkdrive fsck out/drives/testdisk.milkdrive
+          ./stage/bin/milkdrive cat out/drives/testdisk.milkdrive /hello-from-boot.txt | tee out/logs/host-readback.txt
+          grep -q "Written by MILKOS beta" out/logs/host-readback.txt
+          echo "TEST-MODE-PASS"
+      - name: QEMU shell mode serial test
+        run: |
+          set -euo pipefail
+          cp out/drives/testdisk.milkdrive out/drives/shell-testdisk.milkdrive
+          python3 scripts/qemu_shell_test.py out/vmlinuz-virt out/initramfs.cpio.gz out/drives/shell-testdisk.milkdrive out/logs/shell-serial.log
+      - name: QEMU desktop mode test with screenshots
+        run: |
+          set -euo pipefail
+          cp out/drives/testdisk.milkdrive out/drives/desktop-testdisk.milkdrive
+          python3 scripts/qemu_desktop_test.py out/vmlinuz-virt out/initramfs.cpio.gz out/drives/desktop-testdisk.milkdrive out/screenshots
+      - name: ISO BIOS and UEFI boot smoke test
+        run: |
+          set -euo pipefail
+          scripts/iso_qemu_test.sh out
+      - name: Save VM diagnostics
+        if: always()
+        run: |
+          cp out/screenshots/desktop-serial.log out/logs/ 2>/dev/null || true
+          ls -l out out/logs out/screenshots || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: milkos-vm-logs
+          path: out/logs/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: milkos-screenshots
+          path: out/screenshots/*.png
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: milkos-iso-and-kernel
+          path: |
+            out/milkos-beta.iso
+            out/vmlinuz-virt
+            out/initramfs.cpio.gz
+            out/grub-mkrescue.log
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: milkos-userland-release
+          path: out/userland/
+          if-no-files-found: warn
+
+  windows-probe:
+    name: Native Windows probe (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run winprobe natively on Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version
+          cargo build --release -p winprobe
+          ./target/release/winprobe.exe | tee winprobe-windows.log
+          grep -q "WINPROBE-PASS" winprobe-windows.log
+          cp winprobe-windows.log winprobe.exe
+          mkdir -p win-out
+          cp target/release/winprobe.exe win-out/winprobe.exe
+          cp winprobe-windows.log win-out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: milkos-winprobe-exe
+          path: win-out/
+
+  wine-compat:
+    name: Windows EXE compatibility check under Wine
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust mingw target and Wine
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-pc-windows-gnu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 wine64
+      - name: Build winprobe.exe (PE) and run it under Wine
+        run: |
+          set -euo pipefail
+          cargo build --release -p winprobe --target x86_64-pc-windows-gnu
+          file target/x86_64-pc-windows-gnu/release/winprobe.exe
+          export WINEPREFIX="$PWD/wineprefix"
+          export WINEDEBUG=-all
+          export WINEDLLOVERRIDES="mscoree=d;mshtml=d"
+          WINEBIN=$(command -v wine64 || command -v wine || echo /usr/lib/wine/wine64)
+          echo "using wine binary: $WINEBIN"
+          "$WINEBIN" wineboot --init >/dev/null 2>&1 || true
+          sleep 3
+          "$WINEBIN" target/x86_64-pc-windows-gnu/release/winprobe.exe | tee wine-run.log
+          grep -q "WINPROBE-PASS" wine-run.log
+          echo "WINE-COMPAT-PASS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: milkos-wine-compat
+          path: |
+            wine-run.log
+            target/x86_64-pc-windows-gnu/release/winprobe.exe
+          if-no-files-found: warn
+
+  release:
+    name: Publish MILKOS beta release
+    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+    needs: [rust-tests, image-and-vm, windows-probe, wine-compat]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Create release and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          ls -R artifacts | head -100
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "MILKOS beta $TAG" --notes-file docs/RELEASE_NOTES.md --prerelease
+          gh release upload "$TAG" artifacts/milkos-iso-and-kernel/milkos-beta.iso --clobber
+          gh release upload "$TAG" artifacts/milkos-iso-and-kernel/vmlinuz-virt --clobber
+          gh release upload "$TAG" artifacts/milkos-iso-and-kernel/initramfs.cpio.gz --clobber
+          tar -czf milkos-userland-musl.tar.gz -C artifacts/milkos-userland .
+          gh release upload "$TAG" milkos-userland-musl.tar.gz --clobber
+          tar -czf milkos-vm-logs.tar.gz -C artifacts/milkos-vm-logs .
+          gh release upload "$TAG" milkos-vm-logs.tar.gz --clobber
+          if [ -d artifacts/milkos-screenshots ]; then
+            tar -czf milkos-screenshots.tar.gz -C artifacts/milkos-screenshots .
+            gh release upload "$TAG" milkos-screenshots.tar.gz --clobber
+          fi
+          if [ -f artifacts/milkos-winprobe-exe/winprobe.exe ]; then
+            gh release upload "$TAG" artifacts/milkos-winprobe-exe/winprobe.exe --clobber
+          fi
+          if [ -f artifacts/milkos-wine-compat/wine-run.log ]; then
+            gh release upload "$TAG" artifacts/milkos-wine-compat/wine-run.log --clobber
+          fi
+          gh release view "$TAG"
