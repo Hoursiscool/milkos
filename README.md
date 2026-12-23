@@ -1,6 +1,6 @@
 # MILKOS beta 0.2.0-cloud-alpha
 
-MILKOS is a small Linux-based desktop operating system under development. The beta boots a real Alpine Linux kernel (`linux-virt` 7.3.10) with a Rust `/init` (PID 1) and a Rust userland in an initramfs. It draws its own framebuffer desktop (`milkdesk`) and includes beta storage components (MILKDRIVE, MilkFS) and a BitTorrent metainfo/verification library (`milktorrent`).
+MILKOS is a small Linux-based desktop operating system under development. The beta boots a real Alpine Linux kernel (`linux-virt` 7.3.10) with a Rust `/init` (PID 1) and a Rust userland in an initramfs. It draws its own framebuffer desktop (`milkdesk`) and includes beta storage components (MILKDRIVE, MilkFS) and a pure-Rust BitTorrent library and tool (`milktorrent`) with metainfo, piece verification, an HTTP tracker, and verified TCP download/seeding.
 
 The 0.2.0-cloud-alpha increment adds **MILKOS Cloud**: a headless cloud desktop server (`milkserv`), a diskless boot client (`milkclient`), and a server-side Wine environment manager (`milkwin`). See [docs/CLOUD.md](docs/CLOUD.md).
 
@@ -20,6 +20,7 @@ All items below passed in GitHub Actions run `51222862106` (commit `e255e5c`) on
 | MILKDRIVE in VM | Pass | `MILKDRIVE-OK label=MILKTEST ... 2048 blocks, 8 MiB` |
 | MilkFS in VM | Pass | fsck ok (6 files, 3 dirs), read `/etc/motd`, write `/hello-from-boot.txt`, fsck ok (7 files); write read back on host |
 | Torrent engine | Pass | create/parse, info hash, piece verify, corruption detection, magnet parse (`TORRENT-OK`) |
+| Torrent transfer | Pass | local tracker + seeder + downloader over loopback TCP: 5 pieces, 300000 bytes, SHA-1 verified, resume keeps valid pieces, corrupt peer rejected and re-fetched from a good peer, multi-file torrent, unsafe paths rejected, seeder refuses corrupt source (`cargo test -p milktorrent`, `HOST-TORRENT-TRANSFER-PASS` in cloud CI) |
 | Text shell mode | Pass | `SHELL-TEST-PASS` (help, ver, drives, fsckfs, lsfs, catfs, torrent, mem, poweroff) |
 | Desktop mode | Pass | `DESKTOP-TEST-PASS`, 8 screenshots, keys F1-F5 and terminal `ver` |
 | Cloud server + diskless client | Pass | client VM with no disk connected to `milkserv`, rendered the cloud desktop, remote F2/F3 keys opened Files and Terminal on the server, terminal `ver` worked, offline screen shown without server, cloud MILKDRIVE fsck `ok=true` |
@@ -36,7 +37,7 @@ All items below passed in GitHub Actions run `51222862106` (commit `e255e5c`) on
 - Disk installer, dual-boot setup and Windows recovery tools (beta item; test only in VMs).
 - Wine/Proton runtime inside the MILKOS image and a graphical EXE/MSI manager.
 - Full app suite (browser, PDF/image viewer, archive manager, network/Bluetooth/audio managers, backup tools, etc.).
-- Full torrent download/seeding loop and download manager.
+- Download Manager GUI, torrent scheduling and priorities, HTTPS/UDP trackers, DHT, peer exchange, magnet metadata exchange, peer encryption, web seeds and upload rate limits.
 - MilkFS journaling, permissions, repair; kernel filesystem driver.
 - User accounts, firewall, application sandboxing, malware scanning, secure updates.
 - 3,000-step tutorial and 2,000-page manual.
@@ -76,7 +77,7 @@ Freebuff does not provide a cloud VM or cloud computer, and its website hosting 
 | `crates/milkos-sys` | Linux syscall bindings (mount, finit_module, reboot, open/read/ioctl/mmap) |
 | `crates/milkfs` | MilkFS v1 filesystem library and fsck |
 | `crates/milkdrive` | MILKDRIVE container library |
-| `crates/milktorrent` | bencode, SHA-1, metainfo, magnet, tracker, peer wire codec |
+| `crates/milktorrent` | bencode, SHA-1, metainfo, magnet, tracker client, peer wire codec, verified download/seeding engine, small HTTP tracker |
 | `crates/milkcloud` | MILKOS Cloud protocol: framing, RLE frame codec, SHA-1 challenge-response |
 | `crates/milkos-init` | Rust `/init` (PID 1), including `milkos.mode=client` cloud boot |
 | `crates/milk-shell` | text shell |

@@ -33,6 +33,33 @@ Desktop icons: FILES, TERMINAL, MILKDRIVE, SETTINGS. The taskbar shows the Start
 - **Torrent** - shows the demo torrent (`/etc/milkos/demo.torrent`), verifies it against `/etc/motd` and shows `PIECES VERIFIED` or `VERIFY FAILED`; click the status badge to verify again.
 - **Clock** - UTC time, date and month calendar.
 
+## Torrent transfer (command line)
+
+The `milktorrent` tool (also at `/bin/milktorrent` inside MILKOS) can create torrents, run a small tracker, seed a file, and download with SHA-1 piece checks. The desktop **Torrent** app still only verifies `/etc/milkos/demo.torrent`.
+
+```
+# 1. Create a .torrent file (announce URL points at the local tracker)
+milktorrent create big.bin http://127.0.0.1:6969/announce big.torrent 262144
+
+# 2. Start the in-memory tracker (LAN or local tests; stop with Ctrl+C)
+milktorrent tracker 127.0.0.1:6969 --interval 60
+
+# 3. Seed a directory that holds the file (--announce registers with the tracker)
+milktorrent seed big.torrent seed-dir --bind 127.0.0.1:6881 --announce
+
+# 4. Download in another directory (peers come from the tracker)
+mkdir -p dl
+milktorrent download big.torrent dl
+
+# Direct peer mode without a tracker
+milktorrent download big.torrent dl --no-tracker --peer 127.0.0.1:6881
+```
+
+- `download` checks every piece with SHA-1 before writing it. A corrupt peer is skipped and the piece is fetched from the next peer. Run the same command again to resume: valid pieces already on disk are kept. Ctrl+C stops a download; the same command resumes it.
+- `seed` checks the source files first and refuses to start when they do not match the torrent. It never modifies the files. Add `--connections 1` to stop after one peer, or press Ctrl+C. It binds to 127.0.0.1 by default; use `--bind 0.0.0.0:6881` to accept LAN peers.
+- `tracker` is an in-memory HTTP tracker with no login and no persistence; it is for local tests and trusted LANs only.
+- Limits: HTTP trackers only (`http://`), no HTTPS or UDP trackers, no DHT, no peer exchange, no magnet metadata download (magnet URIs can be parsed, not downloaded from), no encryption, no web seeds, no speed or upload limits, no scheduling. One peer is used at a time; if it fails, the next peer in the list is tried. There is no download manager GUI yet.
+
 ## MILKOS Cloud client
 
 Choose **Start MILKOS Cloud Client (connect to cloud desktop)** in the GRUB menu. The client boots from the same kernel and initramfs, configures the network, and connects to the server address from the boot parameters:
@@ -54,7 +81,7 @@ Limits: the client has no local apps and no local storage. It does not work with
 
 ## Server-side Windows environments (milkwin)
 
-`milkwin` is a command-line tool on the server. It is not in the desktop menu yet. A Wine environment is an independent prefix ("virtual C:") with its own `drive_c`, registry and installed programs inside the server data directory. It is not a genuine Windows installation.
+`milkwin` is a command-line tool on the server. It is not in the desktop menu yet. A Wine environment is an independent prefix ("virtual C:\") with its own `drive_c`, registry and installed programs inside the server data directory. It is not a genuine Windows installation.
 
 ```
 milkwin --root /var/lib/milkos info
