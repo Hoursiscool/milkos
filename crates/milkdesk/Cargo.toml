@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "milkdesk"
+path = "src/lib.rs"
+
 [[bin]]
 name = "milkdesk"
 path = "src/main.rs"

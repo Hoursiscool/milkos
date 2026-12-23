@@ -41,6 +41,9 @@ pub struct Framebuffer {
     mem: *mut u8,
     r_off: u32, g_off: u32, b_off: u32,
     r_len: u32, g_len: u32, b_len: u32,
+    /// Backing storage for memory framebuffers (cloud server rendering).
+    #[allow(dead_code)]
+    owned: Option<Box<[u32]>>,
 }
 
 fn channel_to8(v: u32, len: u32) -> u32 {
@@ -68,12 +71,26 @@ impl Framebuffer {
             stride: (fix.line_length as usize).max(var.xres as usize * 4), mem,
             r_off: var.red.offset, g_off: var.green.offset, b_off: var.blue.offset,
             r_len: var.red.length, g_len: var.green.length, b_len: var.blue.length,
+            owned: None,
         };
         if fb.r_len == 0 || fb.g_len == 0 || fb.b_len == 0 {
             fb.r_off = 16; fb.g_off = 8; fb.b_off = 0;
             fb.r_len = 8; fb.g_len = 8; fb.b_len = 8;
         }
         Ok(fb)
+    }
+
+    /// A memory framebuffer for headless rendering (MILKOS Cloud server).
+    pub fn memory(width: i32, height: i32) -> Framebuffer {
+        let w = width.clamp(1, 4096);
+        let h = height.clamp(1, 4096);
+        let mut owned = vec![0u32; (w * h) as usize].into_boxed_slice();
+        let ptr = owned.as_mut_ptr() as *mut u8;
+        Framebuffer {
+            width: w, height: h, stride: (w as usize) * 4, mem: ptr,
+            r_off: 16, g_off: 8, b_off: 0, r_len: 8, g_len: 8, b_len: 8,
+            owned: Some(owned),
+        }
     }
 
     pub fn encode(&self, color: u32) -> u32 {
@@ -84,6 +101,13 @@ impl Framebuffer {
             if len == 0 { 0 } else if len >= 8 { (v >> (len - 8)) << off } else { (v >> (8 - len)) << off }
         };
         enc(r, self.r_off, self.r_len) | enc(g, self.g_off, self.g_len) | enc(b, self.b_off, self.b_len)
+    }
+
+    fn decode_raw(&self, raw: u32) -> u32 {
+        let r = channel_to8((raw >> self.r_off) & mask(self.r_len), self.r_len);
+        let g = channel_to8((raw >> self.g_off) & mask(self.g_len), self.g_len);
+        let b = channel_to8((raw >> self.b_off) & mask(self.b_len), self.b_len);
+        (r << 16) | (g << 8) | b
     }
 
     fn put_raw(&self, x: i32, y: i32, raw: u32) {
@@ -98,10 +122,45 @@ impl Framebuffer {
     pub fn get(&self, x: i32, y: i32) -> u32 {
         if x < 0 || y < 0 || x >= self.width || y >= self.height { return 0; }
         let raw = unsafe { (self.mem.add(y as usize * self.stride + x as usize * 4) as *const u32).read_volatile() };
-        let r = channel_to8((raw >> self.r_off) & mask(self.r_len), self.r_len);
-        let g = channel_to8((raw >> self.g_off) & mask(self.g_len), self.g_len);
-        let b = channel_to8((raw >> self.b_off) & mask(self.b_len), self.b_len);
-        (r << 16) | (g << 8) | b
+        self.decode_raw(raw)
+    }
+
+    /// Copy every pixel as 0x00RRGGBB (used by the cloud server frame encoder).
+    pub fn snapshot_rgb(&self) -> Vec<u32> {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let mut out = Vec::with_capacity(w * h);
+        for y in 0..h {
+            for x in 0..w {
+                let raw = unsafe { (self.mem.add(y * self.stride + x * 4) as *const u32).read_volatile() };
+                out.push(self.decode_raw(raw));
+            }
+        }
+        out
+    }
+
+    /// Blit 0x00RRGGBB pixels (cloud client frames) to this framebuffer.
+    pub fn blit_rgb(&self, pixels: &[u32]) {
+        let w = self.width;
+        let h = self.height;
+        if w <= 0 || h <= 0 || pixels.len() < (w as usize) * (h as usize) { return; }
+        let identity = self.r_off == 16 && self.g_off == 8 && self.b_off == 0
+            && self.r_len == 8 && self.g_len == 8 && self.b_len == 8;
+        if identity {
+            let row = w as usize;
+            for y in 0..h as usize {
+                for x in 0..row {
+                    let raw = pixels[y * row + x] & 0x00ff_ffff;
+                    unsafe { (self.mem.add(y * self.stride + x * 4) as *mut u32).write_volatile(raw); }
+                }
+            }
+        } else {
+            for y in 0..h {
+                for x in 0..w {
+                    self.put(x, y, pixels[(y * w + x) as usize]);
+                }
+            }
+        }
     }
 
     pub fn blit_raw(&self, pixels: &[u32]) {
