@@ -6,6 +6,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static CTRL_DOWN: AtomicBool = AtomicBool::new(false);
 
+/// Set the Ctrl modifier state (used by remote input from MILKOS Cloud clients).
+pub fn set_ctrl(down: bool) {
+    CTRL_DOWN.store(down, Ordering::Relaxed);
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Timeval { tv_sec: i64, tv_usec: i64 }
@@ -77,13 +82,16 @@ fn terminal_exec(line: &str) -> Vec<String> {
             if p.is_empty() { vec!["USAGE: CAT <PATH>".into()] }
             else { match fs::read_to_string(p) { Ok(t) => t.lines().take(10).map(|s| s.to_string()).collect(), Err(e) => vec![format!("cat: {}", e)] } }
         }
-        "drives" => match fs::read("/dev/vda") {
-            Ok(img) => match milkdrive::info(&img) {
-                Ok(i) => vec![format!("MILKDRIVE {} - {} MIB, {} BLOCKS", i.label, i.capacity_bytes() / (1024 * 1024), i.payload_blocks)],
-                Err(e) => vec![format!("NO MILKDRIVE ON /DEV/VDA: {}", e)],
-            },
-            Err(e) => vec![format!("NO /DEV/VDA: {}", e)],
-        },
+        "drives" => {
+            let dev = disk_path();
+            match fs::read(&dev) {
+                Ok(img) => match milkdrive::info(&img) {
+                    Ok(i) => vec![format!("MILKDRIVE {} - {} MIB, {} BLOCKS", i.label, i.capacity_bytes() / (1024 * 1024), i.payload_blocks)],
+                    Err(e) => vec![format!("NO MILKDRIVE ON {}: {}", dev.to_uppercase(), e)],
+                },
+                Err(e) => vec![format!("NO {}: {}", dev.to_uppercase(), e)],
+            }
+        }
         "df" => {
             let total = meminfo_kb("MemTotal");
             let avail = meminfo_kb("MemAvailable");
@@ -116,6 +124,28 @@ impl Desktop {
     pub fn start_menu_rect(&self) -> (i32, i32, i32, i32) {
         let mh = 46 + APPS.len() as i32 * 30 + 12;
         (8, self.fb.height - TASKBAR_H - mh - 6, 300, mh)
+    }
+
+    /// Remote keyboard input from a MILKOS Cloud client (Linux evdev key codes).
+    pub fn inject_key(&mut self, code: u16, down: bool) {
+        if code == 29 {
+            set_ctrl(down);
+        }
+        if down {
+            self.key_press(code);
+        }
+        self.dirty = true;
+    }
+
+    /// Remote relative mouse movement from a MILKOS Cloud client.
+    pub fn inject_mouse_move(&mut self, dx: i32, dy: i32) {
+        self.move_cursor(dx.clamp(-12, 12), dy.clamp(-12, 12));
+    }
+
+    /// Remote mouse button from a MILKOS Cloud client (button 1 = left).
+    pub fn inject_mouse_button(&mut self, down: bool) {
+        if down { self.mouse_down(); } else { self.mouse_up(); }
+        self.dirty = true;
     }
 
     pub fn needs_clock_tick(&self) -> bool {
