@@ -144,7 +144,6 @@ jobs:
         if: always()
         run: |
           cp out/screenshots/desktop-serial.log out/logs/ 2>/dev/null || true
-          cp out/logs/cloud-server.log "$PWD/cloud-server.log" 2>/dev/null || true
           ls -l out out/logs out/screenshots || true
       - uses: actions/upload-artifact@v4
         if: always()
@@ -227,7 +226,7 @@ jobs:
           timeout 120 "$WINEBIN" target/x86_64-pc-windows-gnu/release/winprobe.exe | tee wine-run.log
           grep -q "WINPROBE-PASS" wine-run.log
           echo "WINE-COMPAT-PASS"
-      - name: MILKOS Cloud Wine environments (milkwin: create, EXE, MSI, backup, restore)
+      - name: "MILKOS Cloud Wine environments (milkwin: create, EXE, MSI, backup, restore)"
         timeout-minutes: 18
         run: |
           set -euo pipefail
