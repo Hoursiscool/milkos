@@ -5,6 +5,7 @@ members = [
   "crates/milkfs",
   "crates/milkdrive",
   "crates/milktorrent",
+  "crates/milkcloud",
   "crates/milkos-init",
   "crates/milk-shell",
   "crates/milkfs-tools",
