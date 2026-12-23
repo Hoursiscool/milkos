@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Build the MILKOS beta boot image: Alpine linux-virt kernel + Rust initramfs + GRUB ISO.
 # Usage: scripts/build-image.sh <stage_dir> <out_dir>
-#   stage_dir must contain: init, bin/{milkdesk,milk-shell,milkfs,milkdrive,milktorrent}
+#   stage_dir must contain: init, bin/{milkdesk,milk-shell,milkfs,milkdrive,milktorrent,milkclient}
+# Optional cloud client defaults baked into /etc/milkos/client.conf inside the image:
+#   MILKOS_SERVER=host:port MILKOS_TOKEN=token [MILKOS_CLIENT_NAME=name] scripts/build-image.sh stage out
 set -euo pipefail
 
 STAGE="${1:?usage: build-image.sh <stage_dir> <out_dir>}"
@@ -16,14 +18,18 @@ LOG="$WORK/build-image.log"
 exec > >(tee -a "$LOG") 2>&1
 trap 'rc=$?; echo "::error::build-image.sh failed at line $LINENO (rc=$rc)"; tail -n 8 "$LOG" 2>/dev/null | while IFS= read -r l; do echo "::error::${l}"; done; exit $rc' ERR
 
-for f in init bin/milkdesk bin/milk-shell bin/milkfs bin/milkdrive bin/milktorrent; do
+for f in init bin/milkdesk bin/milk-shell bin/milkfs bin/milkdrive bin/milktorrent bin/milkclient; do
   if [ ! -f "$STAGE/$f" ]; then echo "missing $STAGE/$f"; exit 1; fi
 done
 
 echo "== Fetch Alpine APKINDEX =="
 curl -fsSL "$ALPINE_MAIN/x86_64/APKINDEX.tar.gz" -o "$WORK/APKINDEX.tar.gz"
 tar -xzf "$WORK/APKINDEX.tar.gz" -C "$WORK" APKINDEX
-PKG=$(awk 'BEGIN{RS="";FS="\n"} { p=""; v=""; f=""; for(i=1;i<=NF;i++){ if($i ~ /^P:/) p=substr($i,3); if($i ~ /^V:/) v=substr($i,3); if($i ~ /^F:/) f=substr($i,3); } if(p=="linux-virt" && v!=""){ if(f=="") f=p "-" v ".apk"; print f; found=1; exit } }' "$WORK/APKINDEX")
+apk_field() {
+  local pkg="$1" field="$2"
+  awk -v want="$pkg" -v fld="$field" 'BEGIN{RS="";FS="\n"} { p=""; v=""; f=""; for(i=1;i<=NF;i++){ if($i ~ /^P:/) p=substr($i,3); if($i ~ /^V:/) v=substr($i,3); if($i ~ /^F:/) f=substr($i,3); } if(p==want && v!=""){ if(fld=="F"){ if(f=="") f=p "-" v ".apk"; print f } else { print v } found=1; exit } }' "$WORK/APKINDEX"
+}
+PKG=$(apk_field linux-virt F)
 if [ -z "$PKG" ]; then echo "linux-virt package not found in APKINDEX"; exit 1; fi
 echo "Alpine kernel package: $PKG"
 curl -fsSL "$ALPINE_MAIN/x86_64/$PKG" -o "$WORK/$PKG"
@@ -40,6 +46,15 @@ if [ -z "$KVER" ]; then echo "no kernel version directory found under $KROOT/lib
 echo "Kernel version: $KVER"
 if [ ! -f "$KROOT/boot/vmlinuz-virt" ]; then echo "missing $KROOT/boot/vmlinuz-virt"; exit 1; fi
 cp "$KROOT/boot/vmlinuz-virt" "$OUT/vmlinuz-virt"
+
+echo "== Fetch Alpine busybox-static (network setup tools for the cloud client) =="
+BBPKG=$(apk_field busybox-static F)
+if [ -z "$BBPKG" ]; then echo "busybox-static package not found in APKINDEX"; exit 1; fi
+echo "Alpine busybox package: $BBPKG"
+curl -fsSL "$ALPINE_MAIN/x86_64/$BBPKG" -o "$WORK/busybox.apk"
+mkdir -p "$WORK/bbroot"
+tar -xzf "$WORK/busybox.apk" -C "$WORK/bbroot" bin/busybox.static 2>/dev/null || true
+if [ ! -f "$WORK/bbroot/bin/busybox.static" ]; then echo "busybox.static not found in $BBPKG"; exit 1; fi
 
 echo "== Kernel module files (first 15) =="
 find "$KROOT/lib/modules/$KVER" -name '*.ko*' | sed -n '1,15p'
@@ -68,7 +83,7 @@ resolve() {
   done
   ORDER+=("$path")
 }
-for seed in virtio_blk bochs i8042 atkbd psmouse evdev; do
+for seed in virtio_blk bochs i8042 atkbd psmouse evdev virtio_net; do
   resolve "$seed"
 done
 echo "== Resolved kernel modules (load order) =="
@@ -88,14 +103,24 @@ done
 echo "== Install Rust userland into initramfs =="
 cp "$STAGE/init" "$ROOT/init"
 chmod +x "$ROOT/init"
-for b in milkdesk milk-shell milkfs milkdrive milktorrent; do
+for b in milkdesk milk-shell milkfs milkdrive milktorrent milkclient; do
   cp "$STAGE/bin/$b" "$ROOT/bin/$b"
   chmod +x "$ROOT/bin/$b"
 done
-for b in init milkdesk milk-shell milkfs milkdrive milktorrent mktestdisk; do
+cp "$WORK/bbroot/bin/busybox.static" "$ROOT/bin/busybox"
+chmod +x "$ROOT/bin/busybox"
+for b in init milkdesk milk-shell milkfs milkdrive milktorrent mktestdisk milkclient milkserv milkwin; do
   if [ -f "$STAGE/$b" ]; then cp "$STAGE/$b" "$OUT/userland/$b"; fi
   if [ -f "$STAGE/bin/$b" ]; then cp "$STAGE/bin/$b" "$OUT/userland/$b"; fi
 done
+if [ -n "${MILKOS_SERVER:-}" ] || [ -n "${MILKOS_TOKEN:-}" ]; then
+  {
+    echo "server=${MILKOS_SERVER:-}"
+    echo "token=${MILKOS_TOKEN:-}"
+    echo "name=${MILKOS_CLIENT_NAME:-milkos-client}"
+  } > "$ROOT/etc/milkos/client.conf"
+  echo "Cloud client defaults written to /etc/milkos/client.conf"
+fi
 
 cat > "$ROOT/etc/motd" <<'EOF'
 Welcome to MILKOS beta 0.1.0
@@ -120,6 +145,10 @@ set default=0
 insmod reboot
 menuentry "Start MILKOS beta 0.1.0" {
     linux /boot/vmlinuz-virt console=tty0 console=ttyS0 rdinit=/init milkos.mode=desktop
+    initrd /boot/initramfs.cpio.gz
+}
+menuentry "Start MILKOS Cloud Client (connect to cloud desktop)" {
+    linux /boot/vmlinuz-virt console=tty0 console=ttyS0 rdinit=/init milkos.mode=client
     initrd /boot/initramfs.cpio.gz
 }
 menuentry "Start MILKOS (text shell)" {
