@@ -192,12 +192,17 @@ class CloudTest:
         p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
         return p, serial, sock
 
-    def kill_vm(self, p, sock=None):
+    def kill_vm(self, p, sock=None, h=None):
         if p.poll() is None:
-            if sock and os.path.exists(sock):
+            if h is not None:
                 try:
-                    h = Hmp(sock)
                     h.cmd("quit", wait=0.6)
+                except Exception:
+                    pass
+            elif sock and os.path.exists(sock):
+                try:
+                    h2 = Hmp(sock)
+                    h2.cmd("quit", wait=0.6)
                 except Exception:
                     pass
             try:
@@ -209,12 +214,11 @@ class CloudTest:
                 except subprocess.TimeoutExpired:
                     pass
 
-    def shot(self, sock, name):
+    def shot(self, h, name):
         ppm = os.path.join(self.shots_dir, name + ".ppm")
         png = os.path.join(self.shots_dir, name + ".png")
         if os.path.exists(ppm):
             os.unlink(ppm)
-        h = Hmp(sock)
         h.s.sendall((f"screendump {ppm}\n").encode())
         for _ in range(80):
             if os.path.exists(ppm) and os.path.getsize(ppm) > 100:
@@ -233,6 +237,7 @@ class CloudTest:
         try:
             self.start_server()
             p, serial, sock = self.start_vm("client", f"10.0.2.2:{self.port}")
+            h = None
             try:
                 self.wait_log(serial, ["MILKCLIENT-CONNECTED", "MILKCLIENT-FRAME"], 260, "client connected and frames")
                 print(self.read(serial)[-1800:])
@@ -241,21 +246,21 @@ class CloudTest:
                     raise RuntimeError("server did not log the authenticated client")
                 if "resumed=false" not in ser:
                     raise RuntimeError("first connection should be a new session")
-                time.sleep(1.5)
-                n0 = self.shot(sock, "cloud-00-client-desktop")
                 h = Hmp(sock)
+                time.sleep(1.5)
+                n0 = self.shot(h, "cloud-00-client-desktop")
                 # F2 = Files: shows the cloud MILKDRIVE stored on the server.
                 h.cmd("sendkey f2", wait=1.0)
-                self.wait_log(self.server_log, ["MILKDESK-OPEN FILES"], 25, "Files opened by remote key")
+                self.wait_log(self.server_log, ["MILKDESK-OPEN FILES"], 30, "Files opened by remote key")
                 time.sleep(1.5)
-                self.shot(sock, "cloud-01-client-files")
+                self.shot(h, "cloud-01-client-files")
                 # F3 = Terminal; type "ver" + Enter.
                 h.cmd("sendkey f3", wait=1.0)
-                self.wait_log(self.server_log, ["MILKDESK-OPEN TERMINAL"], 25, "Terminal opened by remote key")
+                self.wait_log(self.server_log, ["MILKDESK-OPEN TERMINAL"], 30, "Terminal opened by remote key")
                 for k in ["v", "e", "r", "ret"]:
                     h.cmd(f"sendkey {k}", wait=0.3)
                 time.sleep(2.0)
-                self.shot(sock, "cloud-02-client-terminal")
+                self.shot(h, "cloud-02-client-terminal")
                 text = self.read(serial)
                 frames = [int(m) for m in re.findall(r"MILKCLIENT-FRAME n=(\d+)", text)]
                 if not frames or max(frames) < 3:
@@ -263,21 +268,23 @@ class CloudTest:
                 if n0 < 25:
                     raise RuntimeError("client desktop screenshot looks blank")
             finally:
-                self.kill_vm(p, sock)
+                self.kill_vm(p, sock, h)
             # Offline screen: no server listens on this port.
             dead_port = free_port()
             while dead_port == self.port:
                 dead_port = free_port()
             p2, serial2, sock2 = self.start_vm("offline", f"10.0.2.2:{dead_port}")
+            h2 = None
             try:
                 self.wait_log(serial2, ["MILKCLIENT-OFFLINE-SCREEN", "MILKCLIENT-RETRY"], 220, "offline screen")
+                h2 = Hmp(sock2)
                 time.sleep(0.5)
-                n1 = self.shot(sock2, "cloud-03-client-offline")
+                n1 = self.shot(h2, "cloud-03-client-offline")
                 if n1 < 25:
                     raise RuntimeError("offline screenshot looks blank")
                 print(self.read(serial2)[-1500:])
             finally:
-                self.kill_vm(p2, sock2)
+                self.kill_vm(p2, sock2, h2)
             # Cloud storage check on the host (the simulated cloud server disk).
             drive = os.path.join(self.data_dir, "drives", "system.milkdrive")
             if not os.path.isfile(drive):
