@@ -23,7 +23,7 @@ On top of the local desktop, MILKOS Cloud splits the system into a headless serv
 - `milkclient` (client, `crates/milkclient`): opens `/dev/fb0` (it logs `MILKCLIENT-ERROR` and exits when no framebuffer exists), reads `/dev/input/event*`, connects to the server, answers the challenge, copies each received frame (`frame.width` x `frame.height`) into a buffer sized to its own framebuffer at the top-left, clips what does not fit and keeps the rest black (`MILKCLIENT-FIT server=WxH local=WxH` is logged on the first frame when the sizes differ), blits that buffer (`blit_rgb`), sends evdev key/relative-mouse/button events, reads `--config` `/etc/milkos/client.conf` (`server=`, `token=`, `name=`) and environment `MILKOS_SERVER`/`MILKOS_CLOUD_TOKEN`, saves the session id in `/tmp/milkclient.session`, retries with backoff, and draws a local offline screen with the desktop `Framebuffer` drawing helpers when the server is unreachable. Logs start with `MILKCLIENT-`.
 - `milkcloud` (`crates/milkcloud`): wire format `length u32 BE | type u8 | payload`; message types `T_CHALLENGE` 0x01, `T_HELLO` 0x02, `T_WELCOME` 0x03, `T_ERROR` 0x04, `T_KEY` 0x05, `T_MOUSE` 0x06, `T_BUTTON` 0x07, `T_PING` 0x08, `T_PONG` 0x09, `T_FRAME` 0x0a, `T_BYE` 0x0b; max payload 8 MiB; 32-byte nonce; SHA-1 `auth_digest(nonce || token)`; frames are `Frame { width, height, runs: Vec<Run> }` with RLE runs `{ color: u32, len: u32 }`.
 - Session resume: the client sends its saved session id; the server accepts it only while that session is still in its memory table. Nothing is persisted across a server restart.
-- `milkwin` (server-side Wine manager, `crates/milkwin`): file-based environments under `<root>/winenvs/<name>/` with a `prefix` (Wine prefix: `drive_c`, registry) and metadata; `env-create` runs `wineboot --init` in the prefix; `install-exe`/`run` call Wine with the file path; `install-msi`/`uninstall-msi` call `msiexec /i|/x Z:\path /qn`; `env-duplicate`, `env-backup` and `env-restore` copy the prefix directory; `env-delete` requires `--yes`. `--mb` is metadata only. Logs start with `MILKWIN-`.
+- `milkwin` (server-side Wine manager, `crates/milkwin`): file-based environments under `<root>/winenvs/<name>/` with a `prefix` (Wine prefix: `drive_c`, registry) and metadata; `env-create` runs `wineboot --init` in the prefix; `install-exe`/`run` call Wine with the file path; `install-msi`/`uninstall-msi` call `msiexec /i|/x Z:\\path /qn`; `env-duplicate`, `env-backup` and `env-restore` copy the prefix directory; `env-delete` requires `--yes`. `--mb` is metadata only. Logs start with `MILKWIN-`.
 
 ## Kernel
 
@@ -36,13 +36,13 @@ The kernel comes from the Alpine `main` repository (`linux-virt`, latest-stable,
 | `milkos-sys` | (library) | libc bindings: mount, sethostname, finit_module via syscall 313, reboot/poweroff, open/read/ioctl/mmap |
 | `milkfs` | (library) | MilkFS v1 filesystem core and fsck |
 | `milkdrive` | (library) | MILKDRIVE container: header, create, check, duplicate, snapshot, grow |
-| `milktorrent` | (library) | bencode, SHA-1, metainfo, magnet URIs, HTTP tracker announce, peer wire codec |
+| `milktorrent` | (library) | bencode, SHA-1, metainfo, magnet URIs, HTTP tracker client, peer wire codec, verified TCP download/seeding engine, small in-memory HTTP tracker |
 | `milkcloud` | (library) | cloud framing, RLE frame codec, authentication digest |
 | `milkos-init` | `init` | PID 1, mounts, module loading, boot self-test, mode dispatch, cloud client network setup |
 | `milk-shell` | `milk-shell` | line-based serial/console shell with MILKDRIVE and MilkFS commands |
 | `milkfs-tools` | `milkfs` | host/guest CLI: mkvol, info, ls, cat, put, get, mkdir, rm, fsck |
 | `milkdrive-tools` | `milkdrive`, `mktestdisk` | host/guest CLI: create, info, verify, ls, cat, put, fsck, dup, snapshot, resize; test disk builder |
-| `milktorrent-cli` | `milktorrent` | CLI: create, info, verify, magnet, parse-magnet |
+| `milktorrent-cli` | `milktorrent` | CLI: create, info, verify, magnet, parse-magnet, download, seed, tracker |
 | `milkdesk` | `milkdesk` | framebuffer desktop (library + binary): glass window renderer, evdev input, remote input injection, built-in apps, memory framebuffer for the server |
 | `milkserver` | `milkserv` | cloud desktop server |
 | `milkclient` | `milkclient` | diskless thin client |
@@ -76,7 +76,13 @@ A MILKDRIVE image is a 4096-byte header followed by a MilkFS volume. Header: mag
 
 ## Torrent engine
 
-Pure Rust: bencode encode/decode, SHA-1, `.torrent` metainfo create/parse, piece verification, magnet URI build/parse, HTTP/1.0 tracker announce request/response parsing, peer wire handshake and message codec. Covered by unit and loopback integration tests. A full multi-peer download/seeding loop and GUI download manager are not implemented yet; the desktop Torrent app verifies a demo torrent against `/etc/motd`.
+Pure Rust: bencode encode/decode, SHA-1, `.torrent` metainfo create/parse, piece verification, magnet URI build/parse, HTTP/1.0 tracker client, peer wire handshake and message codec, a small in-memory HTTP tracker (`tracker.rs`), and a verified transfer engine (`transfer.rs`, `store.rs`, `seed.rs`).
+
+- Download (`milktorrent download`): connects to peers, does the BEP 3 handshake, sends Interested, requests pieces in 16 KiB pipelined blocks, checks each piece with SHA-1 before writing it, rejects a corrupt peer (the piece is fetched from the next peer), resumes from valid pieces already on disk, and supports single-file and multi-file torrents. Paths with `..`, empty parts, backslashes or drive separators are rejected before any disk work.
+- Seeding (`milktorrent seed`): verifies the source files against the torrent first, then serves Request messages with Piece messages. It is read-only on disk. It binds to `127.0.0.1:6881` by default; use `--bind` for a LAN address and `--connections N` to stop after N peers.
+- Tracker (`milktorrent tracker`): in-memory HTTP tracker with compact peer lists, `started`/`stopped` events and an announce interval. No authentication and no persistence.
+- Limits: HTTP/1.0 trackers only (`http://`); no HTTPS or UDP trackers, DHT, peer exchange, magnet metadata exchange, peer encryption, web seeds, upload rate limits, scheduling or priority controls. One peer is downloaded from at a time; a swarm with several peers is tried in list order. The GUI download manager is not built; the desktop Torrent app still only verifies `/etc/milkos/demo.torrent` against `/etc/motd`.
+- Covered by loopback integration tests (`crates/milktorrent/tests/transfer.rs`) and a host CLI smoke test in CI (tracker + seeder + downloader over loopback).
 
 ## Desktop (milkdesk)
 
