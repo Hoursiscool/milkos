@@ -1,22 +1,33 @@
-# MILKOS architecture (beta 0.1.0)
+# MILKOS architecture (beta 0.2.0-cloud-alpha)
 
 MILKOS is a Linux-based operating system. The beta uses an unmodified Alpine Linux kernel (`linux-virt`) together with a custom Rust userland that runs from a compressed initramfs. There is no HTML mockup and no desktop simulator: the kernel, Linux syscalls, framebuffer, PS/2 input and block device are real, and all MILKOS binaries are Rust programs compiled to static musl executables.
 
-## Boot flow
+On top of the local desktop, MILKOS Cloud splits the system into a headless server (`milkserv`) that runs the desktop and storage, and a diskless boot client (`milkclient`) that only displays frames and sends input. See [docs/CLOUD.md](CLOUD.md) for commands and limits.
+
+## Boot flow (local)
 
 1. Boot loader
-   - ISO: GRUB 2 hybrid image (`grub-mkrescue`), boots on BIOS and UEFI machines. Menu entries: Start MILKOS, text shell, self-test, Start Windows/other installed system (`exit`), Restart.
+   - ISO: GRUB 2 hybrid image (`grub-mkrescue`), boots on BIOS and UEFI machines. Menu entries: Start MILKOS, cloud client, text shell, self-test, Start Windows/other installed system (`exit`), Restart.
    - Direct VM boot: QEMU `-kernel out/vmlinuz-virt -initrd out/initramfs.cpio.gz -append "console=ttyS0 rdinit=/init milkos.mode=..."`.
 2. Linux kernel unpacks the initramfs (cpio + gzip) into rootfs (RAM).
 3. `/init` runs as PID 1 (`crates/milkos-init`, Rust):
    - mounts `devtmpfs`, `proc`, `sysfs`, `devpts`, `tmpfs` on `/tmp` and `/var`, creates `/var/milkdrive`, sets hostname `milkos`;
-   - loads kernel modules with `finit_module(2)` in the order listed in `/etc/milkos/modules.load` (resolved dependencies of virtio_blk, bochs DRM, i8042, atkbd, psmouse, evdev);
-   - picks the mode from `milkos.mode=test|shell|desktop` (default `desktop`).
+   - loads kernel modules with `finit_module(2)` in the order listed in `/etc/milkos/modules.load` (resolved dependencies of virtio_blk, bochs DRM, i8042, atkbd, psmouse, evdev, virtio_net);
+   - picks the mode from `milkos.mode=test|shell|desktop|client` (default `desktop`).
 4. `desktop` mode: if `/dev/fb0` exists, runs `/bin/milkdesk`; when the desktop exits or there is no framebuffer, runs `/bin/milk-shell`. `test` mode runs the boot self-test and powers off. `shell` mode runs the serial shell.
+5. `client` mode (`cloud_client` in the init): configures the network with BusyBox static utilities (`/bin/busybox ip link/addr/route`, static `milkos.ip`/`milkos.prefix`/`milkos.gw`, default 10.0.2.15/24 via 10.0.2.2) or `udhcpc` when `milkos.dhcp=1`, then starts `/bin/milkclient --server <milkos.server> --token <milkos.token> --name <milkos.name>`. If no framebuffer or the client exits, it falls into the text shell. The build includes `busybox-static` (Alpine 1.38.0-r13) at `/bin/busybox`.
+
+## MILKOS Cloud architecture
+
+- `milkserv` (server, `crates/milkserver`): creates the data directory layout (`drives/`, `winenvs/`, `backups/`, `downloads/`, `logs/`), makes `drives/system.milkdrive` (16 MiB, label `MILKCLOUD`, MilkFS with `etc/motd`, `docs/cloud.txt`, `welcome.txt`, `big.txt`) when missing, sets `MILKOS_DISK` and `MILKOS_MILKDRIVE_DIR` so `milkdesk` works on the cloud drive, sets `MILKOS_NO_LOCAL_INPUT`, opens a memory framebuffer (`Framebuffer::memory`) and runs the desktop ticks. It listens on TCP, authenticates each client, sends RLE-encoded frames when the desktop is dirty, injects input events, and keeps each session id in memory so a reconnecting client resumes it. Logs start with `MILKSERV-`.
+- `milkclient` (client, `crates/milkclient`): opens `/dev/fb0` (or a memory framebuffer when absent), reads `/dev/input/event*`, connects to the server, answers the challenge, blits received frames (`blit_rgb`), sends evdev key/relative-mouse/button events, reads `--config` `/etc/milkos/client.conf` (`server=`, `token=`, `name=`) and environment `MILKOS_SERVER`/`MILKOS_CLOUD_TOKEN`, saves the session id in `/tmp/milkclient.session`, retries with backoff, and draws a local offline screen with the desktop `Framebuffer` drawing helpers when the server is unreachable. Logs start with `MILKCLIENT-`.
+- `milkcloud` (`crates/milkcloud`): wire format `length u32 BE | type u8 | payload`; message types `T_CHALLENGE`, auth, auth result, `T_FRAME`, key, mouse move, mouse button, ping, pong, bye, hello/hello-ack; max payload 8 MiB; 32-byte nonce; SHA-1 `auth_digest(nonce || token)`; frames are `Frame { width, height, runs: Vec<Run> }` with RLE runs `{ color: u32, len: u32 }`.
+- Session resume: the client sends its saved session id; the server accepts it only while that session is still in its memory table. Nothing is persisted across a server restart.
+- `milkwin` (server-side Wine manager, `crates/milkwin`): file-based environments under `<root>/winenvs/<name>/` with a `prefix` (Wine prefix: `drive_c`, registry) and metadata; `env-create` runs `wineboot --init` in the prefix; `install-exe`/`run` call Wine with the file path; `install-msi`/`uninstall-msi` call `msiexec /i|/x Z:\path /qn`; `env-duplicate`, `env-backup` and `env-restore` copy the prefix directory; `env-delete` requires `--yes`. `--mb` is metadata only. Logs start with `MILKWIN-`.
 
 ## Kernel
 
-The kernel comes from the Alpine `main` repository (`linux-virt`, latest-stable, x86_64). The build script (`scripts/build-image.sh`) reads the Alpine APKINDEX, downloads the kernel apk, runs `depmod`, resolves module dependencies from `modules.dep`, decompresses only the needed `.ko.gz` modules and writes `/etc/milkos/modules.load`. The kernel is used unmodified; MILKOS does not modify the kernel source in this beta.
+The kernel comes from the Alpine `main` repository (`linux-virt`, latest-stable, x86_64). The build script (`scripts/build-image.sh`) reads the Alpine APKINDEX, downloads the kernel apk, runs `depmod`, resolves module dependencies from `modules.dep`, decompresses only the needed `.ko.gz` modules (virtio_blk, bochs DRM, i8042, atkbd, psmouse, evdev, virtio_net and their dependencies) and writes `/etc/milkos/modules.load`. The kernel is used unmodified; MILKOS does not modify the kernel source in this beta. The image also downloads `busybox-static` for the network setup in client mode.
 
 ## Crates
 
@@ -26,12 +37,16 @@ The kernel comes from the Alpine `main` repository (`linux-virt`, latest-stable,
 | `milkfs` | (library) | MilkFS v1 filesystem core and fsck |
 | `milkdrive` | (library) | MILKDRIVE container: header, create, check, duplicate, snapshot, grow |
 | `milktorrent` | (library) | bencode, SHA-1, metainfo, magnet URIs, HTTP tracker announce, peer wire codec |
-| `milkos-init` | `init` | PID 1, mounts, module loading, boot self-test, mode dispatch |
+| `milkcloud` | (library) | cloud framing, RLE frame codec, authentication digest |
+| `milkos-init` | `init` | PID 1, mounts, module loading, boot self-test, mode dispatch, cloud client network setup |
 | `milk-shell` | `milk-shell` | line-based serial/console shell with MILKDRIVE and MilkFS commands |
 | `milkfs-tools` | `milkfs` | host/guest CLI: mkvol, info, ls, cat, put, get, mkdir, rm, fsck |
 | `milkdrive-tools` | `milkdrive`, `mktestdisk` | host/guest CLI: create, info, verify, ls, cat, put, fsck, dup, snapshot, resize; test disk builder |
 | `milktorrent-cli` | `milktorrent` | CLI: create, info, verify, magnet, parse-magnet |
-| `milkdesk` | `milkdesk` | framebuffer desktop: compositor-less glass window renderer, evdev input, built-in apps |
+| `milkdesk` | `milkdesk` | framebuffer desktop (library + binary): glass window renderer, evdev input, remote input injection, built-in apps, memory framebuffer for the server |
+| `milkserver` | `milkserv` | cloud desktop server |
+| `milkclient` | `milkclient` | diskless thin client |
+| `milkwin` | `milkwin` | Wine environment manager |
 | `winprobe` | `winprobe` | tiny Windows probe used for native Windows and Wine tests in CI |
 
 ## MilkFS v1
@@ -65,12 +80,12 @@ Pure Rust: bencode encode/decode, SHA-1, `.torrent` metainfo create/parse, piece
 
 ## Desktop (milkdesk)
 
-- Opens `/dev/fb0` (32 bpp), reads geometry with `FBIOGET_VSCREENINFO`/`FBIOGET_FSCREENINFO`, maps it with `mmap(MAP_SHARED)`.
+- Opens `/dev/fb0` (32 bpp), reads geometry with `FBIOGET_VSCREENINFO`/`FBIOGET_FSCREENINFO`, maps it with `mmap(MAP_SHARED)`. The library also offers `Framebuffer::memory(width, height)`, `snapshot_rgb` and `blit_rgb` used by the cloud server and client.
 - Software rendering into the framebuffer: gradient wallpapers, glass-style rounded windows, title bar buttons, taskbar with Start orb, task buttons, clock, date, start menu, mouse cursor, 3x5 bitmap font. Double-buffered wallpaper; dirty-flag render pacing (50 ms).
-- Input: non-blocking reads of `/dev/input/event*`: `EV_REL` for pointer motion, `BTN_LEFT`/`BTN_RIGHT`, `EV_KEY` for text and shortcuts (F1 start menu, F2 Files, F3 Terminal, F4 Calculator, F5 System Monitor, ESC closes the start menu).
+- Input: non-blocking reads of `/dev/input/event*`: `EV_REL` for pointer motion, `BTN_LEFT`/`BTN_RIGHT`, `EV_KEY` for text and shortcuts (F1 start menu, F2 Files, F3 Terminal, F4 Calculator, F5 System Monitor, ESC closes the start menu). Remote input uses `Desktop::inject_key`, `inject_mouse_move`, `inject_mouse_button`. `MILKOS_NO_LOCAL_INPUT` disables local evdev in the server; `MILKOS_DISK` and `MILKOS_MILKDRIVE_DIR` redirect storage paths.
 - Window management: drag by title bar, close/minimize/maximize buttons, double-click title to maximize, drag to top edge to snap full screen, drag to left/right edge to snap half screen, taskbar buttons minimize/restore/focus, z-order focus on click.
-- Built-in apps: Files (browses root of MilkFS inside `/dev/vda` MILKDRIVE with preview pane), Terminal (help/ver/ls/cat/drives/df/date/clear/echo), Calculator (integer + - * / with overflow and divide-by-zero handling), Text Editor (saves with Ctrl+S or F9 to `/tmp/milk-note.txt`, F10 reloads), Settings (3 wallpapers, About system data from `/proc`), System Monitor (live memory, uptime, load, processes, kernel from `/proc`), MilkDrive Manager (create real 4 MiB MILKDRIVE images in `/var/milkdrive`, list them), MilkFS Manager (fsck `/dev/vda`, write `/ui-note.txt` to MilkFS on `/dev/vda`), Torrent (verifies `/etc/milkos/demo.torrent` against `/etc/motd`), Clock (UTC time, date and month calendar).
+- Built-in apps: Files (browses root of MilkFS inside the MILKDRIVE with preview pane), Terminal (help/ver/ls/cat/drives/df/date/clear/echo), Calculator (integer + - * / with overflow and divide-by-zero handling), Text Editor (saves with Ctrl+S or F9 to `/tmp/milk-note.txt`, F10 reloads), Settings (3 wallpapers, About system data from `/proc`), System Monitor (live memory, uptime, load, processes, kernel from `/proc`), MilkDrive Manager (create real 4 MiB MILKDRIVE images in `/var/milkdrive`, list them), MilkFS Manager (fsck the drive, write `/ui-note.txt`), Torrent (verifies `/etc/milkos/demo.torrent` against `/etc/motd`), Clock (UTC time, date and month calendar).
 
 ## Security model in beta
 
-The beta boots as a single root user from RAM. There are no user accounts, login, firewall, application sandboxing, malware scanning or secure update channel yet. Downloaded files are never executed automatically by any MILKOS component. Windows support is limited to the CI Wine probe; MILKOS does not ship Wine or an EXE/MSI installer runner yet.
+The local beta boots as a single root user from RAM. There are no user accounts, login, firewall, application sandboxing, malware scanning or secure update channel yet. Downloaded files are never executed automatically by any MILKOS component. The cloud server uses one shared token with SHA-1 challenge-response over unencrypted TCP; there is no TLS, no per-user storage isolation and the cloud session is kept only in server memory. The MILKOS image does not ship Wine: Wine environments are created on the server host by `milkwin` using the host's Wine installation.
