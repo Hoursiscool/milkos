@@ -14,6 +14,7 @@ members = [
   "crates/milkdesk",
   "crates/milkserver",
   "crates/milkclient",
+  "crates/milkwin",
   "crates/winprobe",
 ]
 
