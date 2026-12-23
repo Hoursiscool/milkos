@@ -1,0 +1,16 @@
+[package]
+name = "milkserver"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+
+[[bin]]
+name = "milkserv"
+path = "src/main.rs"
+
+[dependencies]
+milkcloud = { path = "../milkcloud" }
+milkdesk = { path = "../milkdesk" }
+milkdrive = { path = "../milkdrive" }
+milkfs = { path = "../milkfs" }
+milktorrent = { path = "../milktorrent" }

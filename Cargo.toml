@@ -12,6 +12,7 @@ members = [
   "crates/milkdrive-tools",
   "crates/milktorrent-cli",
   "crates/milkdesk",
+  "crates/milkserver",
   "crates/winprobe",
 ]
 
