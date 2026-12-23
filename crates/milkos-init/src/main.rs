@@ -5,6 +5,7 @@
 use milkos_sys as sys;
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -75,6 +76,14 @@ fn load_modules() -> u32 {
     loaded
 }
 
+fn redact_cmdline(cmdline: &str) -> String {
+    cmdline
+        .split_whitespace()
+        .map(|t| if t.starts_with("milkos.token=") { "milkos.token=***" } else { t })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn main() {
     log(&format!("MILKOS beta {} | Linux kernel + Rust userland", VERSION));
     mount_all();
@@ -82,7 +91,7 @@ fn main() {
     let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let mode = arg_value(&cmdline, "milkos.mode").unwrap_or_else(|| "desktop".into());
     let disk = arg_value(&cmdline, "milkos.disk").unwrap_or_else(|| "/dev/vda".into());
-    log(&format!("[init] cmdline: {}", cmdline.trim()));
+    log(&format!("[init] cmdline: {}", redact_cmdline(&cmdline)));
     let loaded = load_modules();
     log(&format!("[init] kernel modules loaded: {}", loaded));
     match mode.as_str() {
@@ -135,8 +144,20 @@ fn setup_network(cmdline: &str) {
     let _ = run_cmd(bb, &["ip", "link", "set", "lo", "up"]);
     let _ = run_cmd(bb, &["ip", "link", "set", "eth0", "up"]);
     if arg_value(cmdline, "milkos.dhcp").as_deref() == Some("1") {
-        let ok = run_cmd(bb, &["udhcpc", "-i", "eth0", "-q", "-n", "-t", "6"]);
-        log(&format!("[init] network mode=dhcp eth0 ok={}", ok));
+        // BusyBox udhcpc needs a script to apply the lease to the interface.
+        let script = "/tmp/udhcpc.sh";
+        let body = "#!/bin/busybox sh\ncase \"$1\" in\n  deconfig)\n    /bin/busybox ip addr flush dev \"$interface\"\n    ;;\n  bound|renew)\n    /bin/busybox ip addr add \"$ip/${mask:-24}\" dev \"$interface\"\n    if [ -n \"$router\" ]; then /bin/busybox ip route add default via \"$router\"; fi\n    ;;\nesac\n";
+        let wrote = fs::write(script, body).is_ok()
+            && fs::set_permissions(script, fs::Permissions::from_mode(0o755)).is_ok();
+        if !wrote {
+            log("[init] cannot write the DHCP script /tmp/udhcpc.sh");
+        }
+        let ok = wrote && run_cmd(bb, &["udhcpc", "-i", "eth0", "-q", "-n", "-t", "6", "-s", script]);
+        log(&format!("[init] network mode=dhcp eth0 lease_ok={} script_ok={}", ok, wrote));
+        if ok {
+            let _ = run_cmd(bb, &["ip", "addr", "show", "dev", "eth0"]);
+            let _ = run_cmd(bb, &["ip", "route", "show"]);
+        }
     } else {
         let ip = arg_value(cmdline, "milkos.ip").unwrap_or_else(|| "10.0.2.15".into());
         let prefix = arg_value(cmdline, "milkos.prefix").unwrap_or_else(|| "24".into());
