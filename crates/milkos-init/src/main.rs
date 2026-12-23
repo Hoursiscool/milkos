@@ -1,6 +1,6 @@
 //! MILKOS init: PID 1 for the MILKOS beta.
 //! Runs on the real Linux kernel and starts MILKOS userland from the initramfs.
-//! Modes (kernel command line milkos.mode=): test | shell | desktop (default).
+//! Modes (kernel command line milkos.mode=): test | shell | desktop (default) | client (MILKOS Cloud).
 
 use milkos_sys as sys;
 use std::fs;
@@ -88,6 +88,7 @@ fn main() {
     match mode.as_str() {
         "test" => test_mode(&disk),
         "shell" => run_shell(),
+        "client" => cloud_client(&cmdline),
         "desktop" => {
             if Path::new("/dev/fb0").exists() && Path::new("/bin/milkdesk").exists() {
                 log("[init] starting milkdesk on /dev/fb0");
@@ -111,6 +112,65 @@ fn run_shell() -> ! {
     } else {
         log("[init] /bin/milk-shell is missing");
     }
+    log("[init] powering off");
+    sys::power_off()
+}
+
+fn run_cmd(prog: &str, args: &[&str]) -> bool {
+    match std::process::Command::new(prog).args(args).status() {
+        Ok(s) => s.success(),
+        Err(e) => {
+            log(&format!("[init] run {} failed: {}", prog, e));
+            false
+        }
+    }
+}
+
+fn setup_network(cmdline: &str) {
+    let bb = "/bin/busybox";
+    if !Path::new(bb).exists() {
+        log("[init] busybox is missing: cannot configure the network");
+        return;
+    }
+    let _ = run_cmd(bb, &["ip", "link", "set", "lo", "up"]);
+    let _ = run_cmd(bb, &["ip", "link", "set", "eth0", "up"]);
+    if arg_value(cmdline, "milkos.dhcp").as_deref() == Some("1") {
+        let ok = run_cmd(bb, &["udhcpc", "-i", "eth0", "-q", "-n", "-t", "6"]);
+        log(&format!("[init] network mode=dhcp eth0 ok={}", ok));
+    } else {
+        let ip = arg_value(cmdline, "milkos.ip").unwrap_or_else(|| "10.0.2.15".into());
+        let prefix = arg_value(cmdline, "milkos.prefix").unwrap_or_else(|| "24".into());
+        let gw = arg_value(cmdline, "milkos.gw").unwrap_or_else(|| "10.0.2.2".into());
+        let cidr = format!("{}/{}", ip, prefix);
+        let _ = run_cmd(bb, &["ip", "addr", "flush", "dev", "eth0"]);
+        let a = run_cmd(bb, &["ip", "addr", "add", &cidr, "dev", "eth0"]);
+        let r = run_cmd(bb, &["ip", "route", "add", "default", "via", &gw]);
+        log(&format!("[init] network mode=static eth0={} gw={} addr_ok={} route_ok={}", cidr, gw, a, r));
+    }
+}
+
+fn cloud_client(cmdline: &str) -> ! {
+    setup_network(cmdline);
+    if !Path::new("/bin/milkclient").exists() {
+        log("[init] /bin/milkclient is missing");
+        sys::power_off();
+    }
+    let mut args: Vec<String> = Vec::new();
+    if let Some(v) = arg_value(cmdline, "milkos.server") {
+        args.push("--server".into());
+        args.push(v);
+    }
+    if let Some(v) = arg_value(cmdline, "milkos.token") {
+        args.push("--token".into());
+        args.push(v);
+    }
+    if let Some(v) = arg_value(cmdline, "milkos.name") {
+        args.push("--name".into());
+        args.push(v);
+    }
+    log("[init] starting MILKOS Cloud client /bin/milkclient");
+    let status = std::process::Command::new("/bin/milkclient").args(&args).status();
+    log(&format!("[init] milkclient exited: {:?}", status.map(|s| s.code())));
     log("[init] powering off");
     sys::power_off()
 }
