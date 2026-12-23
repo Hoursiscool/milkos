@@ -10,17 +10,17 @@ Everything is built and tested in the cloud with GitHub Actions. Nothing is inst
 
 ## Verified in cloud CI
 
-All items below passed in GitHub Actions run `51222862106` (commit `e255e5c`) on GitHub-hosted runners.
+The base items below passed in GitHub Actions run `51222862106` (commit `e255e5c`). The torrent transfer row and the full pipeline were re-verified in run `51233415777` (commit `a1045eb`) on GitHub-hosted runners.
 
 | Area | Result | Evidence |
 |---|---|---|
-| Rust unit/integration tests | Pass | `cargo test --workspace`, includes cloud session test (auth reject, frames, remote keys, reconnect resume, fsck) |
+| Rust unit/integration tests | Pass | `cargo test --workspace`, includes cloud session test (auth reject, frames, remote keys, reconnect resume, fsck) and 7 torrent transfer tests |
 | Static Rust userland | Pass | musl build of `init`, `milkdesk`, `milk-shell`, `milkfs`, `milkdrive`, `milktorrent`, `mktestdisk`, `milkserv`, `milkclient`, `milkwin`; no dynamic links |
 | Real kernel boot in QEMU | Pass | kernel `7.3.10-0-virt`, 18 modules loaded in client mode, `MILKOS-TEST-PASS` |
 | MILKDRIVE in VM | Pass | `MILKDRIVE-OK label=MILKTEST ... 2048 blocks, 8 MiB` |
 | MilkFS in VM | Pass | fsck ok (6 files, 3 dirs), read `/etc/motd`, write `/hello-from-boot.txt`, fsck ok (7 files); write read back on host |
 | Torrent engine | Pass | create/parse, info hash, piece verify, corruption detection, magnet parse (`TORRENT-OK`) |
-| Torrent transfer | Pass | local tracker + seeder + downloader over loopback TCP: 5 pieces, 300000 bytes, SHA-1 verified, resume keeps valid pieces, corrupt peer rejected and re-fetched from a good peer, multi-file torrent, unsafe paths rejected, seeder refuses corrupt source (`cargo test -p milktorrent`, `HOST-TORRENT-TRANSFER-PASS` in cloud CI) |
+| Torrent transfer | Pass | local tracker + seeder + downloader over loopback TCP: 5 pieces, 300000 bytes, SHA-1 verified, resume keeps valid pieces, corrupt peer rejected and re-fetched from a good peer, multi-file torrent, unsafe paths rejected, seeder refuses corrupt source (`cargo test -p milktorrent` and `HOST-TORRENT-TRANSFER-PASS` in cloud CI run `51233415777`) |
 | Text shell mode | Pass | `SHELL-TEST-PASS` (help, ver, drives, fsckfs, lsfs, catfs, torrent, mem, poweroff) |
 | Desktop mode | Pass | `DESKTOP-TEST-PASS`, 8 screenshots, keys F1-F5 and terminal `ver` |
 | Cloud server + diskless client | Pass | client VM with no disk connected to `milkserv`, rendered the cloud desktop, remote F2/F3 keys opened Files and Terminal on the server, terminal `ver` worked, offline screen shown without server, cloud MILKDRIVE fsck `ok=true` |
