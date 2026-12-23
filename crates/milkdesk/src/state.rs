@@ -42,6 +42,16 @@ pub struct StorageCache {
     pub error: String,
 }
 
+/// MILKDRIVE-backed storage device path. The cloud server sets MILKOS_DISK to its cloud drive.
+pub fn disk_path() -> String {
+    std::env::var("MILKOS_DISK").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/dev/vda".into())
+}
+
+/// Directory for MILKDRIVE manager volumes. The cloud server sets MILKOS_MILKDRIVE_DIR.
+pub fn milkdrive_dir() -> String {
+    std::env::var("MILKOS_MILKDRIVE_DIR").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/var/milkdrive".into())
+}
+
 pub fn load_storage(dev: &str) -> StorageCache {
     let mut cache = StorageCache { present: false, drive_line: String::new(), fs_line: String::new(), entries: Vec::new(), error: String::new() };
     let mut img = match fs::read(dev) { Ok(i) => i, Err(e) => { cache.error = format!("{}: {}", dev, e); return cache; } };
@@ -158,7 +168,7 @@ pub fn weekday(days: i64) -> u32 { (((days % 7) + 11) % 7) as u32 }
 
 pub fn scan_drives() -> Vec<String> {
     let mut out = Vec::new();
-    if let Ok(rd) = fs::read_dir("/var/milkdrive") {
+    if let Ok(rd) = fs::read_dir(milkdrive_dir()) {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
             if n.ends_with(".milkdrive") { out.push(n); }
@@ -198,9 +208,11 @@ pub fn demo_torrent_state() -> AppState {
 }
 
 pub fn create_demo_drive() -> Result<String, String> {
+    let dir = milkdrive_dir();
+    let _ = fs::create_dir_all(&dir);
     for n in 1..100u32 {
         let name = format!("drive-{}.milkdrive", n);
-        let path = format!("/var/milkdrive/{}", name);
+        let path = format!("{}/{}", dir, name);
         if fs::metadata(&path).is_ok() { continue; }
         let img = milkdrive::create(1024, "MILK-DATA", "MILK-DATA", 64).map_err(|e| e.to_string())?;
         fs::write(&path, &img).map_err(|e| format!("{}: {}", path, e))?;
@@ -267,17 +279,21 @@ pub fn kernel_release() -> String {
 
 impl Desktop {
     pub fn new(fb: Framebuffer) -> Desktop {
+        let disk = disk_path();
         let mut d = Desktop {
             fb, theme: 0, wallpaper: Vec::new(), windows: Vec::new(), start_open: false,
             cursor_x: 0, cursor_y: 0, dirty: true, last_minute: u64::MAX,
-            storage: load_storage("/dev/vda"), disk_dev: "/dev/vda".into(),
+            storage: load_storage(&disk), disk_dev: disk,
             input_fds: Vec::new(), win_serial: 0, render_count: 0, last_left_down: 0,
             mouse_left: false, dragging: false,
         };
         d.cursor_x = d.fb.width / 2;
         d.cursor_y = d.fb.height / 2;
         d.build_wallpaper();
-        d.init_inputs();
+        // The cloud server injects input from clients and sets MILKOS_NO_LOCAL_INPUT=1.
+        if std::env::var("MILKOS_NO_LOCAL_INPUT").is_err() {
+            d.init_inputs();
+        }
         d
     }
 
