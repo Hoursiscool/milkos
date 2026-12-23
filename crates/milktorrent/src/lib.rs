@@ -1,10 +1,15 @@
 //! milktorrent: BitTorrent engine core for MILKOS (beta).
 //! Pure-Rust bencode, SHA-1, metainfo, piece verification, tracker client,
-//! magnet parsing and peer-wire message codec. No external crates.
+//! magnet parsing, peer-wire message codec, verified TCP download/seeding,
+//! and a small in-memory HTTP tracker. No external crates.
 
 pub mod bencode;
 pub mod metainfo;
+pub mod seed;
 pub mod sha1;
+pub mod store;
+pub mod tracker;
+pub mod transfer;
 pub mod wire;
 
 pub use bencode::Value;
