@@ -1,0 +1,14 @@
+[package]
+name = "milkclient"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+
+[[bin]]
+name = "milkclient"
+path = "src/main.rs"
+
+[dependencies]
+milkcloud = { path = "../milkcloud" }
+milkdesk = { path = "../milkdesk" }
+milkos-sys = { path = "../milkos-sys" }

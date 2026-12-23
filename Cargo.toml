@@ -13,6 +13,7 @@ members = [
   "crates/milktorrent-cli",
   "crates/milkdesk",
   "crates/milkserver",
+  "crates/milkclient",
   "crates/winprobe",
 ]
 
