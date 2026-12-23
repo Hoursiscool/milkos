@@ -201,14 +201,14 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust mingw target, Wine and msitools
+      - name: Install Rust mingw target, Wine and wixl
         timeout-minutes: 12
         run: |
           set -eux
           export DEBIAN_FRONTEND=noninteractive
           rustup target add x86_64-pc-windows-gnu
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64 wine64 msitools
+          sudo apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64 wine64 msitools wixl
           wixl --version || true
       - name: Build winprobe.exe (PE) and run it under Wine
         timeout-minutes: 8
@@ -241,7 +241,7 @@ jobs:
             echo "=== milkwin info ==="
             "$MW" --root "$ROOT" info
             echo "=== env-create alpha ==="
-            timeout 240 "$MW" --root "$ROOT" env-create alpha --mb 128
+            timeout 240 "$MW" --root "$ROOT" env-create alpha --mb 2048
             echo "=== env-list ==="
             "$MW" --root "$ROOT" env-list
             echo "=== env-duplicate alpha beta ==="
