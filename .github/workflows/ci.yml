@@ -72,6 +72,48 @@ jobs:
           ./stage/bin/milktorrent verify smoke/note.torrent smoke/note.txt
           MAGNET=$(./stage/bin/milktorrent magnet smoke/note.torrent)
           ./stage/bin/milktorrent parse-magnet "$MAGNET"
+          # Real tracker + seeder + downloader loop over loopback TCP.
+          TRACKER_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+          head -c 300000 /dev/urandom > smoke/big.bin
+          ./stage/bin/milktorrent create smoke/big.bin "http://127.0.0.1:$TRACKER_PORT/announce" smoke/big.torrent 65536
+          ./stage/bin/milktorrent tracker "127.0.0.1:$TRACKER_PORT" --interval 60 --max-requests 2 > smoke/tracker.log 2>&1 &
+          TRACKER_PID=$!
+          for i in $(seq 1 50); do grep -q "TRACKER-READY" smoke/tracker.log 2>/dev/null && break; sleep 0.1; done
+          cat smoke/tracker.log
+          mkdir -p smoke/seed smoke/dl
+          cp smoke/big.bin smoke/seed/big.bin
+          ./stage/bin/milktorrent seed smoke/big.torrent smoke/seed --bind 127.0.0.1:0 --connections 1 --announce > smoke/seeder.log 2>&1 &
+          SEEDER_PID=$!
+          for i in $(seq 1 100); do grep -q "SEEDER-ANNOUNCE" smoke/seeder.log 2>/dev/null && break; sleep 0.1; done
+          cat smoke/seeder.log
+          timeout 60 ./stage/bin/milktorrent download smoke/big.torrent smoke/dl | tee smoke/download.log
+          grep -q "DOWNLOAD-OK pieces=5 .*bad_piece_hashes=0" smoke/download.log
+          for i in $(seq 1 100); do kill -0 "$SEEDER_PID" 2>/dev/null || break; sleep 0.1; done
+          kill "$SEEDER_PID" 2>/dev/null || true
+          wait "$SEEDER_PID" 2>/dev/null || true
+          for i in $(seq 1 100); do kill -0 "$TRACKER_PID" 2>/dev/null || break; sleep 0.1; done
+          kill "$TRACKER_PID" 2>/dev/null || true
+          wait "$TRACKER_PID" 2>/dev/null || true
+          cat smoke/seeder.log smoke/tracker.log
+          grep -q "SEED-OK connections=1 .*bytes_uploaded=300000" smoke/seeder.log
+          grep -q "TRACKER-OK requests=2" smoke/tracker.log
+          cmp smoke/big.bin smoke/dl/big.bin
+          ./stage/bin/milktorrent verify smoke/big.torrent smoke/dl/big.bin
+          # Direct peer mode without tracker lookup.
+          rm -rf smoke/dl2
+          mkdir -p smoke/dl2
+          ./stage/bin/milktorrent seed smoke/big.torrent smoke/seed --bind 127.0.0.1:0 --connections 1 > smoke/seeder2.log 2>&1 &
+          SEEDER2_PID=$!
+          for i in $(seq 1 100); do grep -q "SEEDER-READY" smoke/seeder2.log 2>/dev/null && break; sleep 0.1; done
+          PEER_ADDR=$(sed -n 's/^SEEDER-READY addr=\([^ ]*\).*/\1/p' smoke/seeder2.log | head -1)
+          test -n "$PEER_ADDR"
+          timeout 60 ./stage/bin/milktorrent download smoke/big.torrent smoke/dl2 --no-tracker --peer "$PEER_ADDR" | tee smoke/download2.log
+          grep -q "DOWNLOAD-OK pieces=5 .*bad_piece_hashes=0" smoke/download2.log
+          for i in $(seq 1 100); do kill -0 "$SEEDER2_PID" 2>/dev/null || break; sleep 0.1; done
+          kill "$SEEDER2_PID" 2>/dev/null || true
+          wait "$SEEDER2_PID" 2>/dev/null || true
+          cmp smoke/big.bin smoke/dl2/big.bin
+          echo "HOST-TORRENT-TRANSFER-PASS"
           ./stage/bin/milkserv --help > smoke/milkserv-help.txt
           ./stage/bin/milkclient --help > smoke/milkclient-help.txt
           ./stage/bin/milkwin --help > smoke/milkwin-help.txt
