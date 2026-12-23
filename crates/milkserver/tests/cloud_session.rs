@@ -62,12 +62,6 @@ fn next_frame(stream: &mut TcpStream) -> milkcloud::rle::Frame {
 }
 
 fn send_key(stream: &mut TcpStream, code: u16) {
-    for (down, flag) in [(true, 1u8), (false, 0u8)] {
-        let _ = flag;
-        let _ = down;
-        let _ = ();
-        break;
-    }
     write_msg(stream, &Message::Key { code, down: true }).unwrap();
     write_msg(stream, &Message::Key { code, down: false }).unwrap();
 }
