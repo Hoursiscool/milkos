@@ -1,0 +1,23 @@
+<?xml version='1.0' encoding='windows-1252'?>
+<Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'>
+  <Product Name='MilkProbe 1.0' Id='7F3C2A10-5B1D-4E8A-9C42-1D6E8B9A0F11' UpgradeCode='9B2E4C31-6A7D-4F10-8B53-2C9D7E1F4A22'
+    Language='1033' Codepage='1252' Version='1.0.0' Manufacturer='MILKOS'>
+    <Package Id='*' Keywords='Installer' Description='MILKOS Cloud test MSI'
+      Comments='MILKOS Cloud test MSI' Manufacturer='MILKOS'
+      InstallerVersion='200' Languages='1033' Compressed='yes' SummaryCodepage='1252' />
+    <Media Id='1' Cabinet='MilkProbe.cab' EmbedCab='yes' DiskPrompt='MILKOS Cloud test' />
+    <Property Id='DiskPrompt' Value='MILKOS Cloud test MSI' />
+    <Directory Id='TARGETDIR' Name='SourceDir'>
+      <Directory Id='ProgramFiles64Folder' Name='PFiles'>
+        <Directory Id='INSTALLDIR' Name='MilkProbe'>
+          <Component Id='ProbeComponent' Guid='3D5A7C19-8E2B-4F63-A1D4-5B7C9E2F6A33'>
+            <File Id='ProbeEXE' Name='winprobe.exe' DiskId='1' Source='winprobe.exe' KeyPath='yes' />
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id='Complete' Level='1'>
+      <ComponentRef Id='ProbeComponent' />
+    </Feature>
+  </Product>
+</Wix>
