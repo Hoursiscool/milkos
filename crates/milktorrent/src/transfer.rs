@@ -1,8 +1,8 @@
 //! Verified peer download for MILKOS beta (BEP 3), using only the Rust standard library.
 //!
 //! Connect to peers, request pieces in 16 KiB pipelined blocks, check every piece
-//! with SHA-1 before writing it, skip corrupt peers, and resume from valid pieces
-//! already on disk.
+//! with SHA-1 before writing it, skip corrupt peers, drop stalled peers, and resume
+//! from valid pieces already on disk.
 
 use crate::metainfo::TorrentMeta;
 use crate::sha1::sha1;
@@ -159,6 +159,8 @@ fn fetch_piece(
     let mut next_req = 0usize;
     let mut completed = 0usize;
     let window = opts.pipeline.max(1);
+    let stall_limit = Duration::from_millis(opts.timeout_ms.max(500));
+    let mut last_progress = Instant::now();
     while next_req < blocks.len() && next_req < window {
         conn.send(&PeerMessage::Request {
             index: index as u32,
@@ -193,6 +195,7 @@ fn fetch_piece(
                 };
                 if !got[bi] {
                     got[bi] = true;
+                    last_progress = Instant::now();
                     let b = begin as usize;
                     data[b..b + d.len()].copy_from_slice(&d);
                     completed += 1;
@@ -216,6 +219,9 @@ fn fetch_piece(
             | PeerMessage::Bitfield(_)
             | PeerMessage::Request { .. }
             | PeerMessage::Cancel { .. } => {}
+        }
+        if last_progress.elapsed() > stall_limit {
+            return terr("peer stalled during a piece");
         }
     }
     if sha1(&data) != meta.pieces[index] {
@@ -249,6 +255,7 @@ fn fetch_from_peer(
     let mut unchoked = false;
     conn.send(&PeerMessage::Interested)?;
     // Wait for Unchoke; keep Bitfield and Have messages that arrive before it.
+    let wait_start = Instant::now();
     while !unchoked {
         match conn.read_message()? {
             PeerMessage::Bitfield(b) => set_bitfield(&mut peer_have, &b),
@@ -261,6 +268,9 @@ fn fetch_from_peer(
             PeerMessage::Choke => unchoked = false,
             PeerMessage::KeepAlive => {}
             _ => {}
+        }
+        if wait_start.elapsed() > timeout {
+            return terr("peer did not unchoke within the timeout");
         }
     }
     let mut fetched = 0usize;

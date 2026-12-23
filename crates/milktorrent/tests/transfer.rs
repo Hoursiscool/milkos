@@ -3,8 +3,10 @@ use milktorrent::metainfo::{http_announce, parse_tracker_response, TorrentFile, 
 use milktorrent::sha1::sha1;
 use milktorrent::tracker::{serve_tracker, Tracker};
 use milktorrent::transfer::{self, FileStore, TransferOptions};
+use milktorrent::wire::{handshake, parse_handshake, PeerMessage};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -294,5 +296,54 @@ fn multi_file_download_crosses_file_boundaries() {
     assert_eq!(fs::read(dl_dir.join("a.txt")).unwrap(), first);
     assert_eq!(fs::read(dl_dir.join("sub/b.txt")).unwrap(), second);
     assert_eq!(h.join().unwrap().unwrap().bytes_uploaded, all.len() as u64);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn stalled_peer_times_out() {
+    let data = sample_data(40_000);
+    let meta = TorrentMeta::create_single("milk.bin", &data, 16_384, "").unwrap();
+    let base = temp_base("stall");
+    let dl_dir = base.join("dl");
+    fs::create_dir_all(&dl_dir).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let meta_c = meta.clone();
+    let h = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut hs = [0u8; 68];
+        s.read_exact(&mut hs).unwrap();
+        assert!(parse_handshake(&hs).is_some());
+        s.write_all(&handshake(&meta_c.info_hash, &transfer::make_peer_id(b'x')))
+            .unwrap();
+        let n = meta_c.piece_count();
+        let mut bf = vec![0xffu8; n.div_ceil(8)];
+        let spare = bf.len() * 8 - n;
+        if spare > 0 {
+            *bf.last_mut().unwrap() &= 0xffu8 << spare;
+        }
+        s.write_all(&PeerMessage::Bitfield(bf).encode()).unwrap();
+        s.write_all(&PeerMessage::Unchoke.encode()).unwrap();
+        // Keep-alive traffic only: no piece data ever arrives.
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(60));
+            if s.write_all(&PeerMessage::KeepAlive.encode()).is_err() {
+                break;
+            }
+        }
+    });
+    let opts = TransferOptions {
+        timeout_ms: 600,
+        pipeline: 4,
+    };
+    let started = std::time::Instant::now();
+    let err = transfer::download(&meta, &dl_dir, &[addr], &opts).unwrap_err();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "download did not time out promptly"
+    );
+    assert!(err.0.contains("stalled"), "unexpected error: {}", err.0);
+    h.join().unwrap();
     let _ = fs::remove_dir_all(&base);
 }
