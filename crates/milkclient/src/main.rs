@@ -275,13 +275,34 @@ fn connect_and_run(cfg: &Config, fb: &Framebuffer, session: &mut String) -> Resu
     };
     let running_in = Arc::clone(&running);
     let input_thread = thread::spawn(move || input_loop(input_stream, running_in));
+    let fbw = fb.width.max(0) as usize;
+    let fbh = fb.height.max(0) as usize;
+    let mut local = vec![0u32; fbw * fbh];
     let mut frames: u32 = 0;
     let mut result: Result<String, SessionError> = Ok("SERVER CLOSED THE SESSION".to_string());
     loop {
         match read_msg(&mut stream) {
             Ok(Message::Frame(frame)) => match decode_frame(&frame) {
                 Ok(pixels) => {
-                    fb.blit_rgb(&pixels);
+                    // Fit the server frame to the local screen: draw at the top-left, clip
+                    // what does not fit and keep the rest black. The server desktop size can
+                    // differ from the client framebuffer size (for example 1280x800 on 1920x1080).
+                    let fw = frame.width as usize;
+                    let fh = frame.height as usize;
+                    if fw > 0 && fh > 0 && fbw > 0 && fbh > 0 && pixels.len() >= fw * fh {
+                        if frames == 0 && (fw != fbw || fh != fbh) {
+                            println!("MILKCLIENT-FIT server={}x{} local={}x{} mode=top-left-clip", fw, fh, fbw, fbh);
+                        }
+                        for px in local.iter_mut() { *px = 0; }
+                        let cw = fw.min(fbw);
+                        let ch = fh.min(fbh);
+                        for y in 0..ch {
+                            let dst = y * fbw;
+                            let src = y * fw;
+                            local[dst..dst + cw].copy_from_slice(&pixels[src..src + cw]);
+                        }
+                        fb.blit_rgb(&local);
+                    }
                     frames += 1;
                     if frames <= 3 || frames % 20 == 0 {
                         println!(
