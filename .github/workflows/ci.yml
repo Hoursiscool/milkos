@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional release tag, for example v0.1.0-beta"
+        description: "Optional release tag, for example v0.2.0-cloud-alpha"
         required: false
         default: ""
 
@@ -35,14 +35,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p stage/bin
-          for b in milkdesk milk-shell milkfs milkdrive milktorrent mktestdisk; do
+          for b in milkdesk milk-shell milkfs milkdrive milktorrent mktestdisk milkserv milkclient milkwin; do
             cp "target/x86_64-unknown-linux-musl/release/$b" "stage/bin/$b"
           done
           cp target/x86_64-unknown-linux-musl/release/init stage/init
-          file stage/init stage/bin/milkdesk stage/bin/milkdrive
+          file stage/init stage/bin/milkdesk stage/bin/milkdrive stage/bin/milkserv stage/bin/milkclient
           if ldd stage/init 2>&1 | grep -q "=>"; then echo "init is dynamically linked"; exit 1; fi
           ls -l stage stage/bin
-      - name: Host smoke test of storage and torrent CLIs
+      - name: Host smoke test of storage, torrent and cloud CLIs
         run: |
           set -euo pipefail
           chmod +x stage/init stage/bin/*
@@ -72,6 +72,11 @@ jobs:
           ./stage/bin/milktorrent verify smoke/note.torrent smoke/note.txt
           MAGNET=$(./stage/bin/milktorrent magnet smoke/note.torrent)
           ./stage/bin/milktorrent parse-magnet "$MAGNET"
+          ./stage/bin/milkserv --help > smoke/milkserv-help.txt
+          ./stage/bin/milkclient --help > smoke/milkclient-help.txt
+          ./stage/bin/milkwin --help > smoke/milkwin-help.txt
+          ./stage/bin/milkwin --root smoke/milkwin-root info | tee smoke/milkwin-info.txt
+          grep -q "MILKWIN-INFO-DONE" smoke/milkwin-info.txt
           echo "HOST-SMOKE-PASS"
       - uses: actions/upload-artifact@v4
         with:
@@ -131,12 +136,15 @@ jobs:
         run: |
           cp out/drives/testdisk.milkdrive out/drives/desktop-testdisk.milkdrive
           python3 scripts/qemu_desktop_test.py out/vmlinuz-virt out/initramfs.cpio.gz out/drives/desktop-testdisk.milkdrive out/screenshots
+      - name: MILKOS Cloud server and diskless client VM test
+        run: python3 scripts/qemu_cloud_test.py out "$PWD/stage/bin"
       - name: ISO BIOS and UEFI boot smoke test
         run: scripts/iso_qemu_test.sh out
       - name: Save VM diagnostics
         if: always()
         run: |
           cp out/screenshots/desktop-serial.log out/logs/ 2>/dev/null || true
+          cp out/logs/cloud-server.log "$PWD/cloud-server.log" 2>/dev/null || true
           ls -l out out/logs out/screenshots || true
       - uses: actions/upload-artifact@v4
         if: always()
@@ -191,17 +199,18 @@ jobs:
   wine-compat:
     name: Windows EXE compatibility check under Wine
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust mingw target and Wine
+      - name: Install Rust mingw target, Wine and msitools
         timeout-minutes: 12
         run: |
           set -eux
           export DEBIAN_FRONTEND=noninteractive
           rustup target add x86_64-pc-windows-gnu
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64 wine64
+          sudo apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64 wine64 msitools
+          wixl --version || true
       - name: Build winprobe.exe (PE) and run it under Wine
         timeout-minutes: 8
         run: |
@@ -218,12 +227,77 @@ jobs:
           timeout 120 "$WINEBIN" target/x86_64-pc-windows-gnu/release/winprobe.exe | tee wine-run.log
           grep -q "WINPROBE-PASS" wine-run.log
           echo "WINE-COMPAT-PASS"
+      - name: MILKOS Cloud Wine environments (milkwin: create, EXE, MSI, backup, restore)
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          cargo build --release -p milkwin
+          MW="$PWD/target/release/milkwin"
+          export WINEDEBUG=-all
+          export WINEDLLOVERRIDES="mscoree=d;mshtml=d"
+          ROOT="$PWD/cloud-test-root"
+          rm -rf "$ROOT"
+          mkdir -p "$ROOT/downloads" "$ROOT/winenvs" "$ROOT/backups"
+          {
+            echo "=== milkwin info ==="
+            "$MW" --root "$ROOT" info
+            echo "=== env-create alpha ==="
+            timeout 240 "$MW" --root "$ROOT" env-create alpha --mb 128
+            echo "=== env-list ==="
+            "$MW" --root "$ROOT" env-list
+            echo "=== env-duplicate alpha beta ==="
+            "$MW" --root "$ROOT" env-duplicate alpha beta
+            echo "=== env-info alpha ==="
+            "$MW" --root "$ROOT" env-info alpha
+            echo "=== install-exe: run winprobe.exe explicitly in alpha ==="
+            timeout 180 "$MW" --root "$ROOT" install-exe alpha "$PWD/target/x86_64-pc-windows-gnu/release/winprobe.exe" | tee exe-run.log
+            grep -q "WINPROBE-PASS" exe-run.log
+            echo "=== build MSI with wixl ==="
+            rm -rf msibuild
+            mkdir -p msibuild
+            cp target/x86_64-pc-windows-gnu/release/winprobe.exe msibuild/
+            cp scripts/fixtures/milkprobe.wxs msibuild/
+            ( cd msibuild && wixl --arch x64 -o milkprobe.msi milkprobe.wxs && ls -l milkprobe.msi )
+            echo "=== install-msi ==="
+            timeout 240 "$MW" --root "$ROOT" install-msi alpha "$PWD/msibuild/milkprobe.msi"
+            echo "=== apps after MSI ==="
+            "$MW" --root "$ROOT" apps alpha | tee apps.log
+            grep -qi "winprobe.exe" apps.log
+            INSTALLED=$(find "$ROOT/winenvs/alpha/drive_c" -iname winprobe.exe -not -path "*/windows/*" | head -1)
+            echo "installed exe: $INSTALLED"
+            test -n "$INSTALLED"
+            echo "=== run installed app ==="
+            timeout 180 "$MW" --root "$ROOT" run alpha "$INSTALLED" | tee installed-run.log
+            grep -q "WINPROBE-PASS" installed-run.log
+            echo "=== uninstall-msi ==="
+            timeout 240 "$MW" --root "$ROOT" uninstall-msi alpha "$PWD/msibuild/milkprobe.msi"
+            if [ -e "$INSTALLED" ]; then echo "installed file still exists after uninstall"; exit 1; fi
+            echo "=== env-backup / env-restore ==="
+            "$MW" --root "$ROOT" env-backup alpha | tee backup.log
+            BACKUP=$(ls -d "$ROOT"/backups/winenv-alpha-* | head -1)
+            BNAME=$(basename "$BACKUP")
+            "$MW" --root "$ROOT" env-restore "$BNAME" gamma
+            "$MW" --root "$ROOT" env-list
+            echo "=== env-delete requires --yes ==="
+            if "$MW" --root "$ROOT" env-delete beta >/dev/null 2>&1; then echo "delete without --yes must fail"; exit 1; fi
+            "$MW" --root "$ROOT" env-delete beta --yes
+            "$MW" --root "$ROOT" env-info gamma
+            echo "MILKWIN-TEST-PASS"
+          } 2>&1 | tee milkwin-run.log
+          grep -q "MILKWIN-TEST-PASS" milkwin-run.log
+          echo "MILKWIN-COMPAT-PASS"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: milkos-wine-compat
           path: |
             wine-run.log
+            milkwin-run.log
+            exe-run.log
+            apps.log
+            installed-run.log
+            backup.log
+            msibuild/milkprobe.msi
             target/x86_64-pc-windows-gnu/release/winprobe.exe
           if-no-files-found: warn
 
@@ -262,5 +336,11 @@ jobs:
           fi
           if [ -f artifacts/milkos-wine-compat/wine-run.log ]; then
             gh release upload "$TAG" artifacts/milkos-wine-compat/wine-run.log --clobber
+          fi
+          if [ -f artifacts/milkos-wine-compat/milkwin-run.log ]; then
+            gh release upload "$TAG" artifacts/milkos-wine-compat/milkwin-run.log --clobber
+          fi
+          if [ -f artifacts/milkos-wine-compat/msibuild/milkprobe.msi ]; then
+            gh release upload "$TAG" artifacts/milkos-wine-compat/msibuild/milkprobe.msi --clobber
           fi
           gh release view "$TAG"
