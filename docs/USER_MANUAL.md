@@ -1,10 +1,10 @@
-# MILKOS beta 0.1.0 - user manual
+# MILKOS beta 0.2.0-cloud-alpha - user manual
 
 ## Starting MILKOS
 
-MILKOS boots from the ISO or from `vmlinuz-virt` + `initramfs.cpio.gz` in a virtual machine (see `docs/INSTALL.md`). The root filesystem is in RAM, so every change is lost after a power-off.
+MILKOS boots from the ISO or from `vmlinuz-virt` + `initramfs.cpio.gz` in a virtual machine (see `docs/INSTALL.md`). The local desktop keeps its root filesystem in RAM, so every change is lost after a power-off. The cloud client uses the server's data directory for storage instead.
 
-## Desktop controls
+## Desktop controls (local desktop and cloud desktop)
 
 | Input | Action |
 |---|---|
@@ -18,20 +18,60 @@ MILKOS boots from the ISO or from `vmlinuz-virt` + `initramfs.cpio.gz` in a virt
 | Drag title bar | Move a window; release at the top edge to maximize, at the left/right edge to snap to half screen |
 | Double-click title bar | Maximize/restore |
 
-Desktop icons: FILES, TERMINAL, MILKDRIVE, SETTINGS. The taskbar shows the Start button, one button per open window and the clock and date (the time is UTC).
+Desktop icons: FILES, TERMINAL, MILKDRIVE, SETTINGS. The taskbar shows the Start button, one button per open window and the clock and date (the time is UTC). These controls work the same through the cloud client: the client sends your key and mouse input to the server, and the server sends back the desktop picture.
 
 ## Start menu apps
 
-- **Files** - shows the MILKDRIVE and MilkFS on `/dev/vda`: drive label, size, free blocks, fsck result, root entries with sizes. Click an entry to select it; text files show a preview. Read-only in this beta.
-- **Terminal** - commands: `help`, `ver`, `ls`, `cat <path>`, `drives`, `df`, `date`, `clear`, `echo <text>`. `drives` reads `/dev/vda`.
+- **Files** - shows the MILKDRIVE and MilkFS on `/dev/vda` (local) or the cloud `drives/system.milkdrive` (server, label `MILKCLOUD`): drive label, size, free blocks, fsck result, root entries with sizes. Click an entry to select it; text files show a preview. Read-only in this beta.
+- **Terminal** - commands: `help`, `ver`, `ls`, `cat <path>`, `drives`, `df`, `date`, `clear`, `echo <text>`. `drives` reads `/dev/vda` (or the cloud drive configured by the server).
 - **Calculator** - integer `+ - * /`, `C` or the on-screen C button clears, `=` or Enter evaluates. Use the on-screen buttons or the keyboard (top-row digits, numpad digits, `+ - * /`, Enter, `c`).
 - **Text Editor** - type text; Ctrl+S or F9 saves to `/tmp/milk-note.txt` (RAM); F10 reloads that file.
 - **Settings** - three wallpaper themes (click a swatch); shows system information from `/proc`.
 - **System Monitor** - kernel release, uptime, load average, process count, memory from `/proc`; updates once per second while visible.
 - **MilkDrive** - lists `/var/milkdrive/*.milkdrive`; **NEW DRIVE 4 MIB** creates a new MILKDRIVE image formatted with MilkFS in RAM; **REFRESH LIST** rescans.
-- **MilkFS** - **RUN FSCK** checks the MilkFS inside `/dev/vda`; **WRITE /UI-NOTE.TXT** writes a note to MilkFS on `/dev/vda` and writes the image back to the disk.
+- **MilkFS** - **RUN FSCK** checks the MilkFS inside the drive; **WRITE /UI-NOTE.TXT** writes a note to MilkFS.
 - **Torrent** - shows the demo torrent (`/etc/milkos/demo.torrent`), verifies it against `/etc/motd` and shows `PIECES VERIFIED` or `VERIFY FAILED`; click the status badge to verify again.
 - **Clock** - UTC time, date and month calendar.
+
+## MILKOS Cloud client
+
+Choose **Start MILKOS Cloud Client (connect to cloud desktop)** in the GRUB menu. The client boots from the same kernel and initramfs, configures the network, and connects to the server address from the boot parameters:
+
+- `milkos.server=<ip>:<port>` - server address
+- `milkos.token=<token>` - access token
+- `milkos.name=<name>` - name for the server log
+- `milkos.ip`, `milkos.gw`, `milkos.prefix` - static IPv4 settings, or `milkos.dhcp=1` for DHCP
+
+On the server, `milkserv` must run with the same token:
+
+```
+./milkserv --listen 0.0.0.0:7420 --data-dir /var/lib/milkos --token 'choose-a-long-secret'
+```
+
+When the server is reachable, the client screen shows the cloud desktop and your local keyboard and mouse control it. When the server is not reachable, the client draws a dark screen with **NO CLOUD CONNECTION**, the server address and the reason, and retries automatically. If the connection drops, the client reconnects and tries to resume the session; the session is lost if the server was restarted.
+
+Limits: the client has no local apps and no local storage. It does not work without the network. Audio is not streamed. The desktop size is set on the server (`--width`, `--height`, default 1280x800); the client draws it at the top-left of its framebuffer.
+
+## Server-side Windows environments (milkwin)
+
+`milkwin` is a command-line tool on the server. It is not in the desktop menu yet. A Wine environment is an independent prefix ("virtual C:") with its own `drive_c`, registry and installed programs inside the server data directory. It is not a genuine Windows installation.
+
+```
+milkwin --root /var/lib/milkos info
+milkwin --root /var/lib/milkos env-create alpha --mb 2048
+milkwin --root /var/lib/milkos env-list
+milkwin --root /var/lib/milkos env-duplicate alpha beta
+milkwin --root /var/lib/milkos install-exe alpha /path/to/setup.exe
+milkwin --root /var/lib/milkos install-msi alpha /path/to/app.msi
+milkwin --root /var/lib/milkos apps alpha
+milkwin --root /var/lib/milkos run alpha '/path/to/prefix/drive_c/Program Files/App/app.exe'
+milkwin --root /var/lib/milkos uninstall-msi alpha /path/to/app.msi
+milkwin --root /var/lib/milkos env-backup alpha
+milkwin --root /var/lib/milkos env-restore winenv-alpha-<timestamp> gamma
+milkwin --root /var/lib/milkos env-delete beta --yes
+```
+
+`--mb` is stored metadata, not a hard quota. Only console programs and simple MSI installers are tested. GUI apps are not shown on the cloud desktop yet.
 
 ## Text shell
 
@@ -56,8 +96,8 @@ poweroff
 
 ## Limits in this beta
 
-- RAM-only root: files in `/tmp` and `/var` are lost on power-off.
-- Single root user; no login, permissions, networking or audio.
+- Local desktop root is RAM-only: files in `/tmp` and `/var` are lost on power-off. Cloud data lives in `--data-dir` on the server.
+- Single root user; no login, permissions or audio. The cloud connection uses one shared token and no TLS.
 - Files app is read-only; there is no copy/move/delete UI yet.
-- No Wine, no EXE/MSI runner, no Windows C: environments.
-- No disk installer.
+- No graphical Wine manager, no Wine in the MILKOS image, no streaming of Wine GUI apps.
+- No disk installer and no dual-boot setup.
